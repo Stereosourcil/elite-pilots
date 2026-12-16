@@ -33,7 +33,7 @@ Elite Pilots ajoute un nouveau bouton sur l'écran de préparation du combat, au
 
 ## Installation
 
-Il faut d'abord le [Highfleet-Modloader de logdot](https://github.com/logdot/Highfleet-Modloader) et ces mods :
+Il faut d'abord le [Highfleet-Modloader de logdot](https://github.com/logdot/Highfleet-Modloader) et deux mods du projet [highfleet-allies](https://github.com/mxtrnhf/highfleet-allies) :
 
 - **hf_ally**, qui fait combattre les vaisseaux alliés à vos côtés. Sans lui il n'y a pas d'alliés en combat, donc rien à piloter ;
 - **hf_ai** est recommandé : tout le réglage a été fait avec lui. Elite Pilots marche sans, mais les ennemis reprennent alors l'IA du jeu de base.
@@ -48,7 +48,7 @@ Pour analyser vos propres combats, `debug_log` et `player_log` écrivent la traj
 
 ## Remerciements
 
-Merci à logdot pour le modloader et l'API de mods, sans lesquels rien de tout ça n'existerait.
+Merci à logdot pour le modloader et l'API de mods, sans lesquels rien de tout ça n'existerait, et à mxtrnhf pour hf_ally et hf_ai, sur lesquels Elite Pilots s'appuie.
 
 ## Licence
 
