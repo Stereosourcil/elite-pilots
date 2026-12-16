@@ -1,59 +1,59 @@
 # Elite Pilots
 
-Un mod pour **HighFleet** (version Steam 1.163) qui reprend le pilotage des vaisseaux alliés pendant les combats.
+A mod for **HighFleet** (Steam version 1.163) that takes over the flying of your allied ships in combat.
 
-À la base, les alliés de HighFleet volent comme l'IA ennemie : ils encaissent beaucoup, se collent les uns aux autres et finissent souvent par exploser. Elite Pilots essaie de les faire voler comme un joueur attentif. Ils esquivent les obus au bon moment, cassent en travers des missiles, gardent leurs distances et surveillent la chauffe de leurs moteurs. Ils ne quittent le combat que quand ça devient vraiment nécessaire.
+Out of the box, HighFleet's allies fly like the enemy AI: they soak up a lot of fire, bunch up together and usually end up blowing up. Elite Pilots tries to make them fly like a careful player. They dodge shells at the right moment, turn across incoming missiles, keep their distance and watch their engine temperature. They only leave the fight when they really have to.
 
-![Des alliés en combat](docs/esquives.webp)
+![Allies in combat](docs/esquives.webp)
 
-*Quelques esquives en plein combat, sans lâcher la cible.*
+*A few dodges in the middle of a fight, without letting go of the target.*
 
-Le comportement n'a pas été réglé au feeling. La plupart des règles viennent de mes propres parties : je comparais ma façon de piloter à celle des alliés à partir des logs du jeu, puis je corrigeais là où ils faisaient moins bien. Le fichier `README.txt` garde l'historique complet de chaque version, avec les chiffres qui ont motivé chaque changement.
+None of this was tuned by feel. Most of the rules come from my own games: I compared the way I fly with the way the allies fly, using the game's logs, and fixed whatever they did worse. `README.txt` keeps the full history of every version (in French), with the numbers behind each change.
 
-## Ce que font les alliés
+## What the allies do
 
-**Esquive des obus.** L'allié repère les canons ennemis qui le visent et sait à peu près quand ils vont tirer. Un peu avant le tir, il change de vitesse en travers de la ligne de visée, en général en inversant sa glissade. Il garde ce côté pendant toute la rafale. Ce qui fait esquiver, ce n'est pas d'aller vite, c'est de changer de trajectoire pendant que l'ennemi vise.
+**Dodging shells.** An ally spots the enemy guns aiming at it and knows roughly when they will fire. Just before the shot, it changes its speed across the line of fire, usually by reversing its slide, and holds that side for the whole burst. Speed alone doesn't make you dodge; changing your path while the enemy is aiming does.
 
-**Esquive des missiles.** Face à un missile verrouillé, il se met en travers de sa trajectoire, du côté libre, et ne change plus de côté dans les deux dernières secondes. Face à plusieurs missiles, il file en ligne droite en larguant ses leurres.
+**Dodging missiles.** Against a locked missile it turns across the missile's path, on the free side, and stops switching sides in the last two seconds. Against several missiles it flies in a straight line and drops flares.
 
-**Placement.** Il garde ses distances avec les autres alliés pour qu'une seule salve ne touche pas deux vaisseaux. Il évite de se retrouver entre deux ennemis, s'écarte des bords de l'arène, du sol et du plafond, et cherche les zones dégagées quand il est encerclé.
+**Positioning.** It keeps away from the other allies so a single salvo can't hit two ships. It avoids getting caught between two enemies, stays clear of the arena edges, the ground and the ceiling, and looks for open space when it's surrounded.
 
-**Moteurs.** Le sprint (aller au-delà de la vitesse de croisière) et le boost sont dosés selon la température : au-delà d'un certain seuil il lève le pied, pour éviter qu'un moteur se bloque au pire moment.
+**Engines.** Sprinting (going past cruise speed) and boosting depend on engine temperature: past a certain point it eases off, so an engine doesn't lock up at the worst possible moment.
 
-**Tir : Smartfire.** Les canons tirent par volées, en rafales adaptées à la distance de la cible, pour ne pas vider le magasin de loin. Les 180 mm sont gardés pour les grosses cibles.
+**Gunnery: Smartfire.** Guns fire in volleys, with bursts matched to the target's distance so the magazine isn't emptied from too far away. The 180 mm guns are saved for big targets.
 
 ![Smartfire](docs/smartfire.webp)
 
-*Smartfire : le contrôle des volées.*
+*Smartfire: volley control.*
 
-**Repli.** Sous un feu trop nourri, l'allié recule quelques secondes puis revient. Il ne quitte le combat que s'il est trop abîmé (moins de 70 % de ses pièces), s'il brûle sans extincteur, ou s'il n'a plus de caisse de munitions.
+**Falling back.** Under too much fire, the ally backs off for a few seconds and then comes back. It only leaves the battle when it's too badly damaged (less than 70% of its parts left), when it's burning with no fire suppression left, or when it has no ammo box left.
 
-## Profils
+## Profiles
 
-Elite Pilots ajoute un nouveau bouton sur l'écran de préparation du combat, au-dessus de chaque carte de vaisseau allié. Il permet de choisir son profil :
+Elite Pilots adds a new button to the pre-battle screen, above each allied ship's card. It sets that ship's profile:
 
-- **Standard** : le vaisseau garde la distance de combat du jeu de base, avec toutes les améliorations de pilotage.
-- **Artillerie** : le vaisseau se bat de plus loin, à la portée de ses armes, et reste hors de portée des ennemis autant que possible.
+- **Standard**: the ship keeps the base game's fighting distance, with all the piloting improvements.
+- **Artillery**: the ship fights from further away, at the range of its guns, and stays out of the enemies' reach as much as it can.
 
 ## Installation
 
-Il faut d'abord le [Highfleet-Modloader de logdot](https://github.com/logdot/Highfleet-Modloader) et deux mods du projet [highfleet-allies](https://github.com/mxtrnhf/highfleet-allies) :
+You need [logdot's Highfleet-Modloader](https://github.com/logdot/Highfleet-Modloader) and two mods from the [highfleet-allies](https://github.com/mxtrnhf/highfleet-allies) project:
 
-- **hf_ally**, qui fait combattre les vaisseaux alliés à vos côtés. Sans lui il n'y a pas d'alliés en combat, donc rien à piloter ;
-- **hf_ai** est recommandé : tout le réglage a été fait avec lui. Elite Pilots marche sans, mais les ennemis reprennent alors l'IA du jeu de base.
+- **hf_ally**, which makes allied ships fight alongside you. Without it there are no allies in battle, so nothing to fly;
+- **hf_ai** is recommended: all the tuning was done with it. Elite Pilots works without it, but the enemies then go back to the base game's AI.
 
-Tout est fait par rétro-ingénierie de l'exécutable : le mod ne marche **que sur la version Steam 1.163**. Pensez à sauvegarder votre dossier `Saves` avant d'essayer.
+Everything is done by reverse engineering the executable, so the mod **only works on Steam version 1.163**. Back up your `Saves` folder before trying it.
 
-## Réglages
+## Settings
 
-Tout se règle dans `elite_pilots.json`. Les valeurs par défaut sont celles que j'utilise. Chaque réglage est expliqué dans `README.txt`, à la version où il est apparu. Quelques réglages expérimentaux sont coupés par défaut (ceux qui commencent par `shot_`) : ce sont des essais qui n'ont pas encore montré de gain.
+Everything is set in `elite_pilots.json`. The defaults are the values I play with. Each setting is explained in `README.txt` (in French), under the version that added it. A few experimental settings are off by default (the ones starting with `shot_`): they are trials that haven't shown a gain yet.
 
-Pour analyser vos propres combats, `debug_log` et `player_log` écrivent la trajectoire de chaque vaisseau, obus et missile dans le log du jeu.
+To analyse your own battles, `debug_log` and `player_log` write the path of every ship, shell and missile to the game's log.
 
-## Remerciements
+## Thanks
 
-Merci à logdot pour le modloader et l'API de mods, sans lesquels rien de tout ça n'existerait, et à mxtrnhf pour hf_ally et hf_ai, sur lesquels Elite Pilots s'appuie.
+Thanks to logdot for the modloader and the mod API, without which none of this would exist, and to mxtrnhf for hf_ally and hf_ai, which Elite Pilots builds on.
 
-## Licence
+## License
 
-Le code est sous licence MIT (voir `LICENSE`) : vous pouvez le reprendre, le modifier et le redistribuer, tant que la mention de copyright reste.
+The code is under the MIT license (see `LICENSE`): you can reuse, modify and share it, as long as the copyright notice stays.
