@@ -1,6 +1,6 @@
 [package]
 name = "hf-elite-pilot"
-version = "1.28.3"
+version = "1.28.4"
 edition = "2021"
 description = "Elite Pilot: allied AI behaviour profiles for HighFleet 1.163 (Standard / Artillerie). Requires hf_ai."
 

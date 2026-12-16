@@ -1,9 +1,10 @@
-Elite Pilot (hf_elite_pilot) 1.28.3 - comportements des alliés IA pour HighFleet (Steam 1.163)
+Elite Pilot (hf_elite_pilot) 1.28.4 - comportements des alliés IA pour HighFleet (Steam 1.163)
 ==========================================================================
 
-Nécessite hf_ai (le jeu se ferme avec un message s'il n'est pas chargé,
-réglable avec "require_hf_ai"). Fonctionne à côté de hf_ally sans toucher
-à ses points d'accroche.
+Nécessite hf_ally (sans lui il n'y a pas d'alliés en combat) ; ne touche pas
+à ses points d'accroche. hf_ai est recommandé (tout le réglage a été fait
+avec lui) mais pas obligatoire depuis 1.28.4 ; avec "require_hf_ai": true,
+le jeu se ferme avec un message s'il n'est pas chargé.
 
 Profils (choisis vaisseau par vaisseau) :
   - Standard   : comportement d'origine, sauf le repli (voir plus bas) :
@@ -34,8 +35,9 @@ hf_ai continue d'appliquer ses esquives et l'évitement des missiles.
 Choix du profil : écran de planification du combat (combat planning).
   Sous le bouton ALLY de chaque carte de vaisseau allié, un bouton
   à cliquer bascule entre Standard et Artillerie.
-  Image du bouton : order_unset = Standard, order_bombing_on = Artillerie
-  (modifiable avec sprite_standard / sprite_artillery).
+  Image du bouton : order_unset = Standard, un réticule = Artillerie
+  (fichier Modloader\config\elite_pilot_artillery.png ; modifiable avec
+  sprite_standard / sprite_artillery / sprite_artillery_file).
   Le choix est gardé pour ce vaisseau pendant toute la session de jeu.
 
 Compilation (Windows) :
@@ -2185,8 +2187,12 @@ behavior.json :
                           Mettre false une fois l'analyse finie.
   sprite_standard         image du bouton en Standard (défaut "order_unset")
   sprite_artillery        image du bouton en Artillerie (défaut "order_bombing_on")
+  sprite_artillery_file   fichier image du bouton en Artillerie, depuis le dossier du jeu
+                          (défaut "Modloader\\config\\elite_pilot_artillery.png") ; vide ou
+                          absent = sprite_artillery
   button_offset_x/y       décale les boutons (unités écran, y vers le bas)
-  require_hf_ai           true/false
+  require_hf_ai           true/false (défaut false depuis 1.28.4) : true = le jeu se
+                          ferme avec un message si hf_ai n'est pas chargé
 
 Points d'accroche (aucun n'est utilisé par hf_ai ou hf_ally) :
   0x140063230  AiShipTick, stockage de la distance de combat
@@ -2452,3 +2458,18 @@ Résultat 1.26.2 (log 15/12 17:11, 30 combats, même comportement que 1.26.1) : 
     précédente, de sa route ou d'un côté plus dégagé. Exceptions : ce côté est bloqué (mur, sol, plafond) ou mène vers
     un missile ou un ennemi proche. Log : anti « locked reverse ». Logs du 16/12 : moteur bloqué, 28 % des obus
     proches touchent (16 % moteurs libres) ; l'inversion y touche 12 %, garder la même vitesse 44 %.
+
+1.28.4 (16/12) - icône Artillerie
+  - Le bouton de profil en Artillerie montrait l'icône bombardier du jeu (order_bombing_on), qui ne
+    correspond pas au mode. Il montre maintenant un réticule dessiné dans le style des icônes d'ordres
+    du jeu (53 x 53, cercle blanc).
+  - L'image est un fichier livré avec le mod : Modloader\config\elite_pilot_artillery.png. Le jeu la
+    charge lui-même (même fonction que ses propres sprites, en mode fichier) ; ses fichiers ne sont
+    pas modifiés.
+  - Nouveau réglage sprite_artillery_file (défaut "Modloader\\config\\elite_pilot_artillery.png").
+    Fichier absent ou qui ne se charge pas : le bouton garde sprite_artillery (l'ancienne icône),
+    avec une ligne dans le log.
+  - hf_ai devient facultatif : require_hf_ai passe à false par défaut. Le mod n'appelle aucune fonction
+    de hf_ai ; sans lui, les alliés restent pilotés par ce mod et les ennemis reprennent l'IA du jeu.
+    Le log l'indique (« hf_ai not loaded »). Avant : le jeu se fermait avec un message. true garde
+    l'ancien comportement (ta config garde true).

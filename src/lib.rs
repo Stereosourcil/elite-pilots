@@ -848,10 +848,14 @@ struct Config {
     /// Button pictures (game sprite names) for each profile.
     sprite_standard: String,
     sprite_artillery: String,
+    /// v1.28.4: picture file (PNG, relative to the game folder) shown on the Artillerie button instead of
+    /// sprite_artillery; empty or missing = sprite_artillery.
+    sprite_artillery_file: String,
     /// Moves the buttons on the planning screen (screen units, y grows downward).
     button_offset_x: f32,
     button_offset_y: f32,
-    /// Close the game with a message when hf_ai is not loaded.
+    /// Close the game with a message when hf_ai is not loaded. v1.28.4: false by default (hf_ai is recommended, not
+    /// needed: no hf_ai code is called); without it the log says so.
     require_hf_ai: bool,
 }
 
@@ -948,9 +952,10 @@ impl Default for Config {
             ak100_reserve_distance: 1000.0,
             sprite_standard: "order_unset".into(),
             sprite_artillery: "order_bombing_on".into(),
+            sprite_artillery_file: "Modloader\\config\\elite_pilot_artillery.png".into(),
             button_offset_x: 0.0,
             button_offset_y: 0.0,
-            require_hf_ai: true,
+            require_hf_ai: false,
         }
     }
 }
@@ -6045,11 +6050,15 @@ unsafe fn hf_ai_loaded() -> bool {
 }
 
 /// Runs a few seconds after init, when every mod is loaded (no work under the loader lock).
-fn spawn_hf_ai_check() {
-    let _ = std::thread::Builder::new().name("hf_elite_pilot_dep_check".into()).spawn(|| unsafe {
+fn spawn_hf_ai_check(required: bool) {
+    let _ = std::thread::Builder::new().name("hf_elite_pilot_dep_check".into()).spawn(move || unsafe {
         std::thread::sleep(std::time::Duration::from_secs(3));
         if hf_ai_loaded() {
             log::info!("hf_elite_pilot: hf_ai found");
+            return;
+        }
+        if !required {
+            log::warn!("hf_elite_pilot: hf_ai not loaded: allies are flown by this mod, enemies by the stock AI (tuned with hf_ai)");
             return;
         }
         log::error!("hf_elite_pilot: hf_ai not loaded, closing the game");
@@ -6084,9 +6093,7 @@ unsafe extern "C" fn init() -> bool {
         log::info!("hf_elite_pilot: disabled in {CONFIG_PATH}, nothing installed");
         return true;
     }
-    if config.require_hf_ai {
-        spawn_hf_ai_check();
-    }
+    spawn_hf_ai_check(config.require_hf_ai);
     let factor = if config.artillery_reach_factor.is_finite() { config.artillery_reach_factor.clamp(0.35, 3.0) } else { 0.8 };
     let max = if config.artillery_max_distance.is_finite() { config.artillery_max_distance.clamp(100.0, 10_000.0) } else { 2500.0 };
     ARTILLERY_FACTOR.store(factor.to_bits(), Ordering::Relaxed);
@@ -6198,7 +6205,7 @@ unsafe extern "C" fn init() -> bool {
     firecontrol::configure_hold(config.hold_fire_friends);
     missiles::configure(config.missile_armor_min.min(1000), clamp(config.missile_max_speed_x, 0.0, 2000.0, 100.0));
     boost::configure(config.dodge_boost, config.dodge_boost_seconds, config.dodge_boost_cooldown, config.dodge_boost_min_twr);
-    precombat::configure(&config.sprite_standard, &config.sprite_artillery, config.button_offset_x, config.button_offset_y);
+    precombat::configure(&config.sprite_standard, &config.sprite_artillery, &config.sprite_artillery_file, config.button_offset_x, config.button_offset_y);
 
     // One session: either everything is installed, or nothing.
     let mut session = PatchSession::new();

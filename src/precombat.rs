@@ -9,7 +9,7 @@
 //! * the CALL to ClickFunc in GUI::_HandleClick (0x14012d168): our buttons' clicks are handled and swallowed there,
 //!   every other click goes on to ClickFunc (and to hf_ally's entry hook) unchanged.
 
-use std::sync::atomic::{AtomicU64, AtomicUsize, Ordering};
+use std::sync::atomic::{AtomicBool, AtomicU64, AtomicUsize, Ordering};
 use std::sync::Mutex;
 
 use patchy::{PatchSession, ReturnType, Trampoline};
@@ -74,6 +74,11 @@ const OFF_REGISTRY: usize = 0xba8;
 const OFF_LINK: usize = 0xbc0; // Gui::gui_l1 target: the card's ship property
 const GUI_SIZE: usize = 0xe70;
 const SPRITE_MEDIA: usize = 0x78;
+/// v1.28.4: Sprite::animationFileName (std::string, length +0x10) and the "animation created here" flag. With a file
+/// name set (setBodyOwnerString's asFileName = 1), SpriteLoad (0x1402dfef0) skips the media lookup by name and loads
+/// the file as a texture through HGE (vtable +0x310), one frame of the texture's own size, centred.
+const SPRITE_FILE_LEN: usize = 0xc0;
+const SPRITE_CREATED: usize = 0xd0;
 
 // ---- Layout (same grid as hf_ally's ALLY buttons; ours sits one row under the ALLY button) ----
 const GRID_X0: f32 = -790.0;
@@ -108,8 +113,19 @@ static LAST_CLICK_MS: [AtomicU64; 8] = [const { AtomicU64::new(0) }; 8];
 struct Settings {
     sprite_standard: Vec<u8>,
     sprite_artillery: Vec<u8>,
+    /// v1.28.4: picture file for the Artillerie button (relative to the game folder), loaded over the named sprite.
+    file_artillery: Option<Vec<u8>>,
     offset: (f32, f32),
 }
+
+/// What a button shows: a game sprite name, and optionally a picture file loaded on that sprite.
+struct Picture {
+    name: Vec<u8>,
+    file: Option<Vec<u8>>,
+}
+
+/// Set when the picture file failed to load once: the named sprite is used from then on.
+static FILE_BROKEN: AtomicBool = AtomicBool::new(false);
 static SETTINGS: Mutex<Option<Settings>> = Mutex::new(None);
 
 /// NUL-terminated printable ASCII for the native sprite setter.
@@ -117,11 +133,21 @@ fn sprite_name(text: &str) -> Vec<u8> {
     text.bytes().filter(|b| (0x21..0x7f).contains(b)).chain([0]).collect()
 }
 
-pub fn configure(sprite_standard: &str, sprite_artillery: &str, offset_x: f32, offset_y: f32) {
+pub fn configure(sprite_standard: &str, sprite_artillery: &str, file_artillery: &str, offset_x: f32, offset_y: f32) {
+    let file = file_artillery.trim();
+    // the game resolves a relative file name from its own folder (the executable's)
+    let found = !file.is_empty()
+        && std::env::current_exe().ok().and_then(|exe| exe.parent().map(|dir| dir.join(file))).is_some_and(|p| p.is_file());
+    if !file.is_empty() && !found {
+        log::warn!("hf_elite_pilot: button picture {file} not found, the Artillerie button keeps {sprite_artillery}");
+    } else if found {
+        log::info!("hf_elite_pilot: Artillerie button picture: {file}");
+    }
     if let Ok(mut settings) = SETTINGS.lock() {
         *settings = Some(Settings {
             sprite_standard: sprite_name(sprite_standard),
             sprite_artillery: sprite_name(sprite_artillery),
+            file_artillery: if found { Some(sprite_name(file)) } else { None },
             offset: (
                 if offset_x.is_finite() { offset_x } else { 0.0 },
                 if offset_y.is_finite() { offset_y } else { 0.0 },
@@ -130,21 +156,19 @@ pub fn configure(sprite_standard: &str, sprite_artillery: &str, offset_x: f32, o
     }
 }
 
-fn sprite_for(profile: u32) -> Vec<u8> {
+fn sprite_for(profile: u32) -> Picture {
     if let Ok(guard) = SETTINGS.lock() {
         if let Some(settings) = &*guard {
             return if profile == PROFILE_ARTILLERY {
-                settings.sprite_artillery.clone()
+                let file = settings.file_artillery.clone().filter(|_| !FILE_BROKEN.load(Ordering::Relaxed));
+                Picture { name: settings.sprite_artillery.clone(), file }
             } else {
-                settings.sprite_standard.clone()
+                Picture { name: settings.sprite_standard.clone(), file: None }
             };
         }
     }
-    if profile == PROFILE_ARTILLERY {
-        b"order_bombing_on\0".to_vec()
-    } else {
-        b"order_unset\0".to_vec()
-    }
+    let name = if profile == PROFILE_ARTILLERY { b"order_bombing_on\0".to_vec() } else { b"order_unset\0".to_vec() };
+    Picture { name, file: None }
 }
 
 fn offset() -> (f32, f32) {
@@ -374,8 +398,42 @@ unsafe fn load_gui(gui: usize) {
     }
 }
 
-/// Keeps exactly one sprite on the button, named `name` (hf_ally's paint_button).
-unsafe fn paint(gui: usize, name: &[u8]) -> bool {
+/// Keeps exactly one sprite on the button showing `picture`: the named sprite (hf_ally's paint_button), then, with a
+/// file, that file loaded on the same sprite. A file that does not load is dropped for good (FILE_BROKEN).
+unsafe fn paint(gui: usize, picture: &Picture) -> bool {
+    if !paint_name(gui, &picture.name) {
+        return false;
+    }
+    let Some(file) = &picture.file else {
+        load_gui(gui);
+        return true;
+    };
+    let Some((begin, end)) = sprite_bounds(gui) else { return false };
+    if end - begin != 8 {
+        return false;
+    }
+    let sprite: usize = read(begin);
+    if !plausible(sprite) {
+        return false;
+    }
+    // A named animation is the media manager's (shared): forget it without freeing, so that SpriteLoad takes the
+    // file branch. One loaded from a file or created by the sprite is freed by setBodyOwnerString itself.
+    if read::<usize>(sprite + SPRITE_FILE_LEN) == 0 && read::<u8>(sprite + SPRITE_CREATED) == 0 {
+        (sprite as *mut usize).byte_add(SPRITE_MEDIA).write_unaligned(0);
+    }
+    let set_name: SetSpriteNameFn = std::mem::transmute(SET_SPRITE_NAME);
+    set_name(sprite as *mut u8, file.as_ptr(), 1);
+    load_gui(gui);
+    if read::<usize>(sprite + SPRITE_MEDIA) == 0 && !FILE_BROKEN.swap(true, Ordering::Relaxed) {
+        let shown = String::from_utf8_lossy(&file[..file.len() - 1]).into_owned();
+        log::warn!("hf_elite_pilot: button picture {shown} did not load, the named sprite is used instead");
+        return paint(gui, &Picture { name: picture.name.clone(), file: None });
+    }
+    true
+}
+
+/// Keeps exactly one sprite on the button, named `name` (hf_ally's paint_button). Not loaded yet.
+unsafe fn paint_name(gui: usize, name: &[u8]) -> bool {
     let Some((begin, end)) = sprite_bounds(gui) else { return false };
     let count = (end - begin) / 8;
     if count == 1 {
@@ -401,7 +459,6 @@ unsafe fn paint(gui: usize, name: &[u8]) -> bool {
             return false;
         }
     }
-    load_gui(gui);
     true
 }
 
