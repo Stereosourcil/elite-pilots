@@ -1,11 +1,11 @@
 [package]
-name = "hf-elite-pilot"
-version = "1.28.4"
+name = "hf-elite-pilots"
+version = "1.29.0"
 edition = "2021"
-description = "Elite Pilot: allied AI behaviour profiles for HighFleet 1.163 (Standard / Artillerie). Requires hf_ai."
+description = "Elite Pilots: allied AI behaviour profiles for HighFleet 1.163 (Standard / Artillerie). Requires hf_ally."
 
 [lib]
-name = "hf_elite_pilot"
+name = "hf_elite_pilots"
 crate-type = ["cdylib"]
 
 [dependencies]

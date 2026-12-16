@@ -162,7 +162,7 @@ function Last-Strack {
         $buf = New-Object byte[] $n; $fs.Read($buf, 0, $n) | Out-Null
     } finally { $fs.Close() }
     $text = [System.Text.Encoding]::UTF8.GetString($buf)
-    $m = [regex]::Matches($text, '(\d{4}-\d\d-\d\dT\d\d:\d\d:\d\d) \[(?:hf_behavior|hf_elite_pilot)\] INFO (?:hf_behavior|hf_elite_pilot): STRACK')
+    $m = [regex]::Matches($text, '(\d{4}-\d\d-\d\dT\d\d:\d\d:\d\d) \[(?:hf_behavior|hf_elite_pilots?)\] INFO (?:hf_behavior|hf_elite_pilots?): STRACK')
     if ($m.Count -eq 0) { return $null }
     [datetime]::ParseExact($m[$m.Count - 1].Groups[1].Value, "yyyy-MM-ddTHH:mm:ss", $null)
 }

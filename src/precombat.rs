@@ -139,9 +139,9 @@ pub fn configure(sprite_standard: &str, sprite_artillery: &str, file_artillery: 
     let found = !file.is_empty()
         && std::env::current_exe().ok().and_then(|exe| exe.parent().map(|dir| dir.join(file))).is_some_and(|p| p.is_file());
     if !file.is_empty() && !found {
-        log::warn!("hf_elite_pilot: button picture {file} not found, the Artillerie button keeps {sprite_artillery}");
+        log::warn!("hf_elite_pilots: button picture {file} not found, the Artillerie button keeps {sprite_artillery}");
     } else if found {
-        log::info!("hf_elite_pilot: Artillerie button picture: {file}");
+        log::info!("hf_elite_pilots: Artillerie button picture: {file}");
     }
     if let Ok(mut settings) = SETTINGS.lock() {
         *settings = Some(Settings {
@@ -371,7 +371,7 @@ unsafe fn get_or_make(slot: usize, listed: &[usize]) -> Option<usize> {
     if gui.is_null() {
         return None;
     }
-    log::info!("hf_elite_pilot: button {slot} created");
+    log::info!("hf_elite_pilots: button {slot} created");
     kept_slot.store(gui as usize, Ordering::Relaxed);
     Some(gui as usize)
 }
@@ -426,7 +426,7 @@ unsafe fn paint(gui: usize, picture: &Picture) -> bool {
     load_gui(gui);
     if read::<usize>(sprite + SPRITE_MEDIA) == 0 && !FILE_BROKEN.swap(true, Ordering::Relaxed) {
         let shown = String::from_utf8_lossy(&file[..file.len() - 1]).into_owned();
-        log::warn!("hf_elite_pilot: button picture {shown} did not load, the named sprite is used instead");
+        log::warn!("hf_elite_pilots: button picture {shown} did not load, the named sprite is used instead");
         return paint(gui, &Picture { name: picture.name.clone(), file: None });
     }
     true
@@ -516,7 +516,7 @@ unsafe extern "C" fn on_frame() {
     if std::panic::catch_unwind(std::panic::AssertUnwindSafe(|| tick())).is_err()
         && !LOGGED_PANIC.swap(true, Ordering::Relaxed)
     {
-        log::error!("hf_elite_pilot: a panic was caught in the frame tick and ignored");
+        log::error!("hf_elite_pilots: a panic was caught in the frame tick and ignored");
     }
 }
 
@@ -566,7 +566,7 @@ unsafe extern "C" fn on_click(gui: usize, button: usize) -> bool {
         Ok(ours) => ours,
         Err(_) => {
             if !LOGGED_PANIC.swap(true, Ordering::Relaxed) {
-                log::error!("hf_elite_pilot: a panic was caught in the click hook and ignored");
+                log::error!("hf_elite_pilots: a panic was caught in the click hook and ignored");
             }
             false
         }
@@ -596,7 +596,7 @@ unsafe fn click(gui: usize, button: usize) -> bool {
     } else {
         PAINTED[slot - 2].store(0, Ordering::Relaxed);
     }
-    log::info!("hf_elite_pilot: card {slot} ship {ship:#x} -> {}", crate::profile_name(next));
+    log::info!("hf_elite_pilots: card {slot} ship {ship:#x} -> {}", crate::profile_name(next));
     true
 }
 

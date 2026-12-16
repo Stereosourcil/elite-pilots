@@ -1,4 +1,4 @@
-//! hf_elite_pilot: allied AI behaviour profiles for HighFleet (Steam 1.163). Requires hf_ai.
+//! hf_elite_pilots: allied AI behaviour profiles for HighFleet (Steam 1.163). Requires hf_ai.
 //!
 //! Profiles, chosen per ship on the combat planning screen with a button under each allied ship card
 //! (see `precombat.rs`):
@@ -56,10 +56,14 @@ use windows_sys::Win32::UI::WindowsAndMessaging::{MessageBoxW, MB_ICONERROR, MB_
 highfleet_mod_api::export_logger!();
 
 const IMAGE_BASE: usize = 0x1_4000_0000;
-/// v1.23.0: the mod is called Elite Pilot (was hf_behavior); its settings file was behavior.json.
-const CONFIG_PATH: &str = "Modloader/config/elite_pilot.json";
-/// The old settings file: copied to CONFIG_PATH once when that one does not exist yet (Stereosourcil's values kept).
-const OLD_CONFIG_PATH: &str = "Modloader/config/behavior.json";
+/// v1.29.0: the mod is called Elite Pilots (Elite Pilot from v1.23.0, hf_behavior before); settings file elite_pilots.json.
+const CONFIG_PATH: &str = "Modloader/config/elite_pilots.json";
+/// The old settings files, newest first: the first one found is copied to CONFIG_PATH once when that one does not exist
+/// yet (the player's values kept).
+const OLD_CONFIG_PATHS: [&str; 2] = ["Modloader/config/elite_pilot.json", "Modloader/config/behavior.json"];
+/// The artillery button picture was elite_pilot_artillery.png up to v1.28.4: a copied setting pointing there is moved
+/// to the new name.
+const OLD_ARTILLERY_FILE: &str = "elite_pilot_artillery.png";
 
 // ---- Native addresses (Steam 1.163) ----
 /// AiShipTick: first bytes, checked so we only patch the function that was analysed (same check as hf_ai).
@@ -952,7 +956,7 @@ impl Default for Config {
             ak100_reserve_distance: 1000.0,
             sprite_standard: "order_unset".into(),
             sprite_artillery: "order_bombing_on".into(),
-            sprite_artillery_file: "Modloader\\config\\elite_pilot_artillery.png".into(),
+            sprite_artillery_file: "Modloader\\config\\elite_pilots_artillery.png".into(),
             button_offset_x: 0.0,
             button_offset_y: 0.0,
             require_hf_ai: false,
@@ -962,15 +966,19 @@ impl Default for Config {
 
 fn load_config() -> Config {
     if std::fs::metadata(CONFIG_PATH).is_err() {
-        if let Ok(old) = std::fs::read_to_string(OLD_CONFIG_PATH) {
-            if std::fs::write(CONFIG_PATH, &old).is_ok() {
-                log::info!("hf_elite_pilot: settings copied from {OLD_CONFIG_PATH} to {CONFIG_PATH}");
+        for old_path in OLD_CONFIG_PATHS {
+            if let Ok(old) = std::fs::read_to_string(old_path) {
+                let text = old.replace(OLD_ARTILLERY_FILE, "elite_pilots_artillery.png");
+                if std::fs::write(CONFIG_PATH, &text).is_ok() {
+                    log::info!("hf_elite_pilots: settings copied from {old_path} to {CONFIG_PATH}");
+                }
+                break;
             }
         }
     }
     match std::fs::read_to_string(CONFIG_PATH) {
         Ok(text) => serde_json::from_str(&text).unwrap_or_else(|error| {
-            log::error!("hf_elite_pilot: bad {CONFIG_PATH}: {error}; using defaults");
+            log::error!("hf_elite_pilots: bad {CONFIG_PATH}: {error}; using defaults");
             Config::default()
         }),
         Err(_) => {
@@ -992,7 +1000,7 @@ unsafe fn read<T: Copy>(address: usize) -> T {
 unsafe extern "C" fn on_standoff(creature: usize) {
     // A Rust panic must never unwind into the game.
     if catch_unwind(AssertUnwindSafe(|| apply_profile(creature))).is_err() && !LOGGED_PANIC.swap(true, Ordering::Relaxed) {
-        log::error!("hf_elite_pilot: a panic was caught in the stand-off hook and ignored");
+        log::error!("hf_elite_pilots: a panic was caught in the stand-off hook and ignored");
     }
 }
 
@@ -1098,10 +1106,10 @@ unsafe fn live_ship(p: usize) -> bool {
 unsafe extern "C" fn on_steer(creature: usize) {
     // v0.75: the player's log (writes only), from any ship's tick
     if player::enabled() && catch_unwind(AssertUnwindSafe(|| player::tick())).is_err() && !LOGGED_PANIC.swap(true, Ordering::Relaxed) {
-        log::error!("hf_elite_pilot: a panic was caught in the player log and ignored");
+        log::error!("hf_elite_pilots: a panic was caught in the player log and ignored");
     }
     if catch_unwind(AssertUnwindSafe(|| artillery_steer(creature))).is_err() && !LOGGED_PANIC.swap(true, Ordering::Relaxed) {
-        log::error!("hf_elite_pilot: a panic was caught in the steering hook and ignored");
+        log::error!("hf_elite_pilots: a panic was caught in the steering hook and ignored");
     }
     // v0.84: AK-100 fire control (allied AI ships' 100 mm guns fire slower at far targets)
     if (firecontrol::enabled() || firecontrol::hold_wanted())
@@ -1109,14 +1117,14 @@ unsafe extern "C" fn on_steer(creature: usize) {
         && catch_unwind(AssertUnwindSafe(|| firecontrol::tick(creature))).is_err()
         && !LOGGED_PANIC.swap(true, Ordering::Relaxed)
     {
-        log::error!("hf_elite_pilot: a panic was caught in the AK-100 fire control and ignored");
+        log::error!("hf_elite_pilots: a panic was caught in the AK-100 fire control and ignored");
     }
     // v1.21.5: an allied ship's own launches, for the OWNM guard (48a.)
     if allied_ai(creature)
         && catch_unwind(AssertUnwindSafe(|| missiles::watch_launch(creature, read::<f64>(CLOCK)))).is_err()
         && !LOGGED_PANIC.swap(true, Ordering::Relaxed)
     {
-        log::error!("hf_elite_pilot: a panic was caught in the launch watch and ignored");
+        log::error!("hf_elite_pilots: a panic was caught in the launch watch and ignored");
     }
     // v1.9.0: missiles kept for armoured targets (the launch check comes later in the same AiShipTick)
     if missiles::enabled()
@@ -1124,7 +1132,7 @@ unsafe extern "C" fn on_steer(creature: usize) {
         && catch_unwind(AssertUnwindSafe(|| missiles::tick(creature, read::<f64>(CLOCK)))).is_err()
         && !LOGGED_PANIC.swap(true, Ordering::Relaxed)
     {
-        log::error!("hf_elite_pilot: a panic was caught in the missile rule and ignored");
+        log::error!("hf_elite_pilots: a panic was caught in the missile rule and ignored");
     }
     // v1.16.0: big guns for big targets; interceptors only at our own chasers (both checked later in this AiShipTick)
     if biggun::enabled()
@@ -1132,14 +1140,14 @@ unsafe extern "C" fn on_steer(creature: usize) {
         && catch_unwind(AssertUnwindSafe(|| biggun::tick(creature, read::<f64>(CLOCK)))).is_err()
         && !LOGGED_PANIC.swap(true, Ordering::Relaxed)
     {
-        log::error!("hf_elite_pilot: a panic was caught in the big gun rule and ignored");
+        log::error!("hf_elite_pilots: a panic was caught in the big gun rule and ignored");
     }
     if sprinthold::enabled()
         && allied_ai(creature)
         && catch_unwind(AssertUnwindSafe(|| sprinthold::tick(creature))).is_err()
         && !LOGGED_PANIC.swap(true, Ordering::Relaxed)
     {
-        log::error!("hf_elite_pilot: a panic was caught in the interceptor rule and ignored");
+        log::error!("hf_elite_pilots: a panic was caught in the interceptor rule and ignored");
     }
     // v0.62: the course this tick leaves with, put back if hf_ai's missile evasion replaces it.
     if evade::active() && allied_ai(creature) {
@@ -1312,7 +1320,7 @@ unsafe fn note_unknown_projectile(body: usize, category: u32) {
         if seen.len() < 32 && !seen.contains(&(category, bullet)) {
             seen.push((category, bullet));
             log::info!(
-                "hf_elite_pilot: enemy projectile category {category:#x} (bullet flag {bullet}, speed {speed:.0}) seen for the first time"
+                "hf_elite_pilots: enemy projectile category {category:#x} (bullet flag {bullet}, speed {speed:.0}) seen for the first time"
             );
         }
     }
@@ -1512,12 +1520,12 @@ fn ship_velocity(creature: usize, now: f64, sx: f32, sy: f32) -> (f32, f32) {
         };
         if fine {
             if !BODY_VELOCITY_SEEN.swap(true, Ordering::Relaxed) {
-                log::info!("hf_elite_pilot: ship velocity read from the physics body ({bvx:+.0} {bvy:+.0}, measured {:+.0} {:+.0})", sampled.0, sampled.1);
+                log::info!("hf_elite_pilots: ship velocity read from the physics body ({bvx:+.0} {bvy:+.0}, measured {:+.0} {:+.0})", sampled.0, sampled.1);
             }
             return (bvx, bvy);
         }
         if !BODY_VELOCITY_OFF.swap(true, Ordering::Relaxed) {
-            log::warn!("hf_elite_pilot: physics body velocity {bvx:+.0} {bvy:+.0} far from the measured {:+.0} {:+.0}; using the measure", sampled.0, sampled.1);
+            log::warn!("hf_elite_pilots: physics body velocity {bvx:+.0} {bvy:+.0} far from the measured {:+.0} {:+.0}; using the measure", sampled.0, sampled.1);
         }
     }
     sampled
@@ -1743,7 +1751,7 @@ fn recross_log(ship: usize, now: f64, gun: usize, misses: (f32, f32, f32), what:
         m.insert(ship, now);
     }
     log::info!(
-        "hf_elite_pilot: RECROSS {ship:#x} t {now:.2} | gun {gun:#x} | misses {:.0} {:.0} {:.0} | {what} | speed {speed:.0}",
+        "hf_elite_pilots: RECROSS {ship:#x} t {now:.2} | gun {gun:#x} | misses {:.0} {:.0} {:.0} | {what} | speed {speed:.0}",
         misses.0, misses.1, misses.2
     );
 }
@@ -2072,7 +2080,7 @@ unsafe fn watch_enemy_guns(enemies: &[usize], now: f64) {
     if now - w.logged >= GUN_WATCH_LOG_SECONDS {
         let rate_avg = if w.rate_n > 0 { w.rate_sum / w.rate_n as f64 } else { f64::NAN };
         log::info!(
-            "hf_elite_pilot: ENEMYGUNS {:.0} s | shots {} | gun interval {:?} | rate timer after shot avg {:.2} max {:.2} | rounds max {:.0} | salvos {} | first gun ready after {:?} | half ready after {:?} | bins <0.25 <0.5 <1 <1.5 <2 <3 >=3",
+            "hf_elite_pilots: ENEMYGUNS {:.0} s | shots {} | gun interval {:?} | rate timer after shot avg {:.2} max {:.2} | rounds max {:.0} | salvos {} | first gun ready after {:?} | half ready after {:?} | bins <0.25 <0.5 <1 <1.5 <2 <3 >=3",
             now - w.logged, w.shots, w.intervals, rate_avg, w.rate_max, w.rounds_max, w.salvos, w.first_ready, w.half_ready
         );
         w.logged = now;
@@ -4323,7 +4331,7 @@ unsafe fn artillery_steer(creature: usize) {
         }
         if a.started && DEBUG_LOG.load(Ordering::Relaxed) {
             log::info!(
-                "hf_elite_pilot: ANTI {creature:#x} t {now_a:.2} | gun {:#x} shot in {:.2} s, flight {:.2} s, line {:+.2} {:+.2} | push {:+.2} {:+.2} ({}) | expected error {:.0} u, wanted {:.0} u{}",
+                "hf_elite_pilots: ANTI {creature:#x} t {now_a:.2} | gun {:#x} shot in {:.2} s, flight {:.2} s, line {:+.2} {:+.2} | push {:+.2} {:+.2} ({}) | expected error {:.0} u, wanted {:.0} u{}",
                 a.shot.gun,
                 a.shot.tau,
                 a.shot.flight,
@@ -5093,7 +5101,7 @@ unsafe fn artillery_steer(creature: usize) {
                 } else if now - w.0 >= STRIKE_WHY_SECONDS {
                     let c = w.1;
                     let parts: Vec<String> = STRIKE_WHY_NAMES.iter().zip(c.iter()).map(|(n, v)| format!("{n} {v}")).collect();
-                    log::info!("hf_elite_pilot: STRIKEWHY {:.0} s | {}", now - w.0, parts.join(" | "));
+                    log::info!("hf_elite_pilots: STRIKEWHY {:.0} s | {}", now - w.0, parts.join(" | "));
                     *w = (now, [0; 11]);
                 }
             }
@@ -5110,7 +5118,7 @@ unsafe fn artillery_steer(creature: usize) {
                     if debug {
                         let reason = if target.is_some() { "other enemy" } else { STRIKE_WHY_NAMES[why] };
                         log::info!(
-                            "hf_elite_pilot: STRIKE end {creature:#x} -> {pe:#x} | {reason} | after {:.1} s | distance {d0:.0} -> {near_d:.0} | health {:.0} -> {:.0} %",
+                            "hf_elite_pilots: STRIKE end {creature:#x} -> {pe:#x} | {reason} | after {:.1} s | distance {d0:.0} -> {near_d:.0} | health {:.0} -> {:.0} %",
                             now - t0, h0 * 100.0, hp * 100.0
                         );
                     }
@@ -5125,7 +5133,7 @@ unsafe fn artillery_steer(creature: usize) {
                 } else {
                     m.insert(creature, (e, now, d, hp, now));
                     if debug {
-                        log::info!("hf_elite_pilot: STRIKE start {creature:#x} -> {e:#x} | at {d:.0} u | its aim {off_deg:.0} deg off us | health {:.0} %", hp * 100.0);
+                        log::info!("hf_elite_pilots: STRIKE start {creature:#x} -> {e:#x} | at {d:.0} u | its aim {off_deg:.0} deg off us | health {:.0} %", hp * 100.0);
                     }
                 }
                 let n = nx.hypot(ny);
@@ -5168,7 +5176,7 @@ unsafe fn artillery_steer(creature: usize) {
                         m.clear();
                     }
                     if m.insert(creature, e) != Some(e) && DEBUG_LOG.load(Ordering::Relaxed) {
-                        log::info!("hf_elite_pilot: ISOLATED {creature:#x} -> {e:#x} | {gap:.0} u from the other enemies | at {d:.0} u");
+                        log::info!("hf_elite_pilots: ISOLATED {creature:#x} -> {e:#x} | {gap:.0} u from the other enemies | at {d:.0} u");
                     }
                     let n = nx.hypot(ny);
                     let n = if n.is_finite() && n > 1.0e-3 { n } else { 1.0 };
@@ -5186,7 +5194,7 @@ unsafe fn artillery_steer(creature: usize) {
     if !leaving && allied_ai(creature) {
         if let Some(line) = target::nearest(creature, sx, sy, &enemy_ships, read::<f64>(CLOCK)) {
             if DEBUG_LOG.load(Ordering::Relaxed) {
-                log::info!("hf_elite_pilot: {line}");
+                log::info!("hf_elite_pilots: {line}");
             }
         }
     }
@@ -5294,7 +5302,7 @@ unsafe fn artillery_steer(creature: usize) {
                     if DEBUG_LOG.load(Ordering::Relaxed) {
                         let (px_, py_) = perp(side);
                         log::info!(
-                            "hf_elite_pilot: MBEAM {creature:#x} t {now_b:.2} side {px_:+.2} {py_:+.2} ({w}) | missile in {mt:.2} s at {d:.0} u | slide {slide:+.0} u/s{}",
+                            "hf_elite_pilots: MBEAM {creature:#x} t {now_b:.2} side {px_:+.2} {py_:+.2} ({w}) | missile in {mt:.2} s at {d:.0} u | slide {slide:+.0} u/s{}",
                             if locked { " | locked" } else { "" }
                         );
                     }
@@ -5436,7 +5444,7 @@ unsafe fn artillery_steer(creature: usize) {
         let speed_s = vel_x.hypot(vel_y);
         if let Some(line) = sprint::note(creature, now_s, speed_s, temp_s) {
             if DEBUG_LOG.load(Ordering::Relaxed) {
-                log::info!("hf_elite_pilot: {line}");
+                log::info!("hf_elite_pilots: {line}");
             }
         }
         // v1.27.8 (log only): why no sprint runs while a locked missile comes (SPRINTNO line)
@@ -5544,7 +5552,7 @@ unsafe fn artillery_steer(creature: usize) {
                 if !(now_s >= last && now_s - last < SPRINTNO_SECONDS) {
                     m.insert(creature, now_s);
                     log::info!(
-                        "hf_elite_pilot: SPRINTNO {creature:#x} t {now_s:.2} | {why_not} | missiles {missiles_on_us} soonest {soonest_missile:.2} s window {break_window:.2} | speed {speed_s:.0} temp {:.0} locked {}",
+                        "hf_elite_pilots: SPRINTNO {creature:#x} t {now_s:.2} | {why_not} | missiles {missiles_on_us} soonest {soonest_missile:.2} s window {break_window:.2} | speed {speed_s:.0} temp {:.0} locked {}",
                         temp_s.unwrap_or(f32::NAN),
                         boost::engine_locked(creature) as u8
                     );
@@ -5596,7 +5604,7 @@ unsafe fn artillery_steer(creature: usize) {
         let now_f = read::<f64>(CLOCK);
         if let Some(line) = fastthrust::note(creature, now_f) {
             if DEBUG_LOG.load(Ordering::Relaxed) {
-                log::info!("hf_elite_pilot: {line}");
+                log::info!("hf_elite_pilots: {line}");
             }
         }
         let why = if !dodges || leaving {
@@ -5692,7 +5700,7 @@ unsafe fn artillery_steer(creature: usize) {
                 let fd = nx.hypot(ny).max(1.0e-6);
                 let lead = (nx * qx + ny * qy) / fd;
                 log::info!(
-                    "hf_elite_pilot: MSIDE {creature:#x} t {now_m:.2} | missile in {mt:.2} s at {:.0} u | offset {:.0} u, across {across:+.0} u/s | at impact: away {away:+.0} u, cross over {over:+.0} u | course across {lead:+.2}",
+                    "hf_elite_pilots: MSIDE {creature:#x} t {now_m:.2} | missile in {mt:.2} s at {:.0} u | offset {:.0} u, across {across:+.0} u/s | at impact: away {away:+.0} u, cross over {over:+.0} u | course across {lead:+.2}",
                     (sx - mx_).hypot(sy - my_),
                     off.abs()
                 );
@@ -5729,7 +5737,7 @@ unsafe fn artillery_steer(creature: usize) {
                     format!("{:.2} {:.2} {:+.2} {:+.2} {:+.2} {:+.2}", e[0], e[1], e[2], e[3], e[4], e[5])
                 });
                 log::info!(
-                    "hf_elite_pilot: MENG {creature:#x} t {now_e:.2} | course {cx:+.2} {cy:+.2} | v {bvx:+.0} {bvy:+.0} along {:+.0} across {:+.0} | acc {ax:+.0} {ay:+.0} along {:+.0} across {:+.0} | thr {thr_a:.2} {thr_b:.2} | eng {eng} | temp {:.0} lock {} calm {} sprint {}",
+                    "hf_elite_pilots: MENG {creature:#x} t {now_e:.2} | course {cx:+.2} {cy:+.2} | v {bvx:+.0} {bvy:+.0} along {:+.0} across {:+.0} | acc {ax:+.0} {ay:+.0} along {:+.0} across {:+.0} | thr {thr_a:.2} {thr_b:.2} | eng {eng} | temp {:.0} lock {} calm {} sprint {}",
                     bvx * cx + bvy * cy,
                     bvy * cx - bvx * cy,
                     ax * cx + ay * cy,
@@ -5773,7 +5781,7 @@ unsafe fn artillery_steer(creature: usize) {
                 let sd = vx.hypot(vy).max(1.0e-6);
                 let fd = nx.hypot(ny).max(1.0e-6);
                 let mut line = format!(
-                    "hf_elite_pilot: COURSE t {now_c:.2} | {creature:#x} dir {:+.2} {:+.2} stock {:+.2} {:+.2} rule {rule}",
+                    "hf_elite_pilots: COURSE t {now_c:.2} | {creature:#x} dir {:+.2} {:+.2} stock {:+.2} {:+.2} rule {rule}",
                     nx / fd,
                     ny / fd,
                     vx / sd,
@@ -5837,7 +5845,7 @@ unsafe fn artillery_steer(creature: usize) {
             if now < last || now - last >= 1.0 {
                 map.insert(creature, now);
                 log::info!(
-                    "hf_elite_pilot: {} {creature:#x} hp {:.0}% pressure {pressure:.1} caution {care:.2}{} | enemies near {enemies_near} (+{reloading} reloading), aimed at by {aimed_at}, missiles {missiles_on_us} (first in {soonest_missile:.1} s), shells {shells_in}, y {sy:.0}, regroup {:.2}, between {sandwiched} enemy pairs (flank push {:.2} toward x {:+.2} y {:+.2}), close to {close_enemies}{}{}{}{}{}{}{}{}{}{}{}{} (x {sx:.0}, enemies around x {:.0} y {:.0}) | push {:.2}{}",
+                    "hf_elite_pilots: {} {creature:#x} hp {:.0}% pressure {pressure:.1} caution {care:.2}{} | enemies near {enemies_near} (+{reloading} reloading), aimed at by {aimed_at}, missiles {missiles_on_us} (first in {soonest_missile:.1} s), shells {shells_in}, y {sy:.0}, regroup {:.2}, between {sandwiched} enemy pairs (flank push {:.2} toward x {:+.2} y {:+.2}), close to {close_enemies}{}{}{}{}{}{}{}{}{}{}{}{} (x {sx:.0}, enemies around x {:.0} y {:.0}) | push {:.2}{}",
                     profile_name(if artillery { PROFILE_ARTILLERY } else { PROFILE_STANDARD }),
                     hp * 100.0,
                     if retreat { " FALLBACK" } else { "" },
@@ -6051,23 +6059,23 @@ unsafe fn hf_ai_loaded() -> bool {
 
 /// Runs a few seconds after init, when every mod is loaded (no work under the loader lock).
 fn spawn_hf_ai_check(required: bool) {
-    let _ = std::thread::Builder::new().name("hf_elite_pilot_dep_check".into()).spawn(move || unsafe {
+    let _ = std::thread::Builder::new().name("hf_elite_pilots_dep_check".into()).spawn(move || unsafe {
         std::thread::sleep(std::time::Duration::from_secs(3));
         if hf_ai_loaded() {
-            log::info!("hf_elite_pilot: hf_ai found");
+            log::info!("hf_elite_pilots: hf_ai found");
             return;
         }
         if !required {
-            log::warn!("hf_elite_pilot: hf_ai not loaded: allies are flown by this mod, enemies by the stock AI (tuned with hf_ai)");
+            log::warn!("hf_elite_pilots: hf_ai not loaded: allies are flown by this mod, enemies by the stock AI (tuned with hf_ai)");
             return;
         }
-        log::error!("hf_elite_pilot: hf_ai not loaded, closing the game");
+        log::error!("hf_elite_pilots: hf_ai not loaded, closing the game");
         let text = wide(
-            "hf_elite_pilot needs the hf_ai mod.\n\n\
-             Install it in Modloader\\mods, or remove hf_elite_pilot.dll from that folder.\n\n\
+            "hf_elite_pilots needs the hf_ai mod.\n\n\
+             Install it in Modloader\\mods, or remove hf_elite_pilots.dll from that folder.\n\n\
              The game will now close.",
         );
-        let title = wide("Elite Pilot (hf_elite_pilot)");
+        let title = wide("Elite Pilots (hf_elite_pilots)");
         MessageBoxW(std::ptr::null_mut(), text.as_ptr(), title.as_ptr(), MB_OK | MB_ICONERROR);
         ExitProcess(1);
     });
@@ -6083,14 +6091,14 @@ unsafe extern "C" fn version(version: *const c_char) -> bool {
 
 #[no_mangle]
 unsafe extern "C" fn init() -> bool {
-    log::info!("hf_elite_pilot v{} (Elite Pilot, was hf_behavior)", env!("CARGO_PKG_VERSION"));
+    log::info!("hf_elite_pilots v{} (Elite Pilots, was hf_elite_pilot and hf_behavior)", env!("CARGO_PKG_VERSION"));
     if !SUPPORTED.load(Ordering::Relaxed) || GetModuleHandleA(std::ptr::null()) as usize != IMAGE_BASE {
-        log::error!("hf_elite_pilot: needs Steam 1.163, not started");
+        log::error!("hf_elite_pilots: needs Steam 1.163, not started");
         return false;
     }
     let config = load_config();
     if !config.enabled {
-        log::info!("hf_elite_pilot: disabled in {CONFIG_PATH}, nothing installed");
+        log::info!("hf_elite_pilots: disabled in {CONFIG_PATH}, nothing installed");
         return true;
     }
     spawn_hf_ai_check(config.require_hf_ai);
@@ -6131,7 +6139,7 @@ unsafe extern "C" fn init() -> bool {
     );
     if config.ak100_fire_control {
         log::info!(
-            "hf_elite_pilot: AK-100 fire control on (stock rate up to {:.0} u, interval x{:.1} from {:.0} u, {:.0} % of the magazine kept beyond {:.0} u)",
+            "hf_elite_pilots: AK-100 fire control on (stock rate up to {:.0} u, interval x{:.1} from {:.0} u, {:.0} % of the magazine kept beyond {:.0} u)",
             config.ak100_near,
             config.ak100_max_factor,
             config.ak100_far,
@@ -6140,14 +6148,14 @@ unsafe extern "C" fn init() -> bool {
         );
     }
     if config.player_log {
-        log::info!("hf_elite_pilot: player log on (\"PLAYER\" lines, 4 a second; set \"player_log\": false to stop)");
+        log::info!("hf_elite_pilots: player log on (\"PLAYER\" lines, 4 a second; set \"player_log\": false to stop)");
     }
     overlay::configure(config.debug_overlay);
     STANDARD_RETREAT.store(config.standard_retreat, Ordering::Relaxed);
     STANDARD_DODGE.store(config.standard_dodge, Ordering::Relaxed);
     let min_standoff = if config.standard_min_standoff.is_finite() { config.standard_min_standoff.clamp(0.0, 3000.0) } else { 0.0 };
     STANDARD_MIN_STANDOFF.store(min_standoff.to_bits(), Ordering::Relaxed);
-    log::info!("hf_elite_pilot: STANDOFF Standard allies' minimum stand-off {min_standoff:.0} (0 = stock)");
+    log::info!("hf_elite_pilots: STANDOFF Standard allies' minimum stand-off {min_standoff:.0} (0 = stock)");
     MISSILE_BEAM.store(config.missile_beam, Ordering::Relaxed);
     target::configure(config.target_nearest);
     OVER_TOP_ARMOR_MAX.store(config.over_top_armor_max.to_bits(), Ordering::Relaxed);
@@ -6156,18 +6164,18 @@ unsafe extern "C" fn init() -> bool {
     biggun::configure(config.big_guns_big_targets, big_share);
     if config.big_guns_big_targets {
         log::info!(
-            "hf_elite_pilot: allies' guns with calibre key {} (180 mm) fire only at targets with >= {:.0} % of the biggest enemy's parts (BIGGUN)",
+            "hf_elite_pilots: allies' guns with calibre key {} (180 mm) fire only at targets with >= {:.0} % of the biggest enemy's parts (BIGGUN)",
             config.heavy_calibre_key,
             big_share * 100.0
         );
     }
     sprinthold::configure(config.sprint_own_missiles);
     log::info!(
-        "hf_elite_pilot: OVER above enemies whose top is under {:.0} % armour; enemies with gun calibre key {} (180 mm) kept at {HEAVY_DISTANCE:.0} u, no UNDER / OVER near them",
+        "hf_elite_pilots: OVER above enemies whose top is under {:.0} % armour; enemies with gun calibre key {} (180 mm) kept at {HEAVY_DISTANCE:.0} u, no UNDER / OVER near them",
         config.over_top_armor_max * 100.0,
         config.heavy_calibre_key
     );
-    log::info!("hf_elite_pilot: missile dodge {}", if config.missile_beam { "MBEAM (square across the missile from 3 s out)" } else { "older rules (missile_beam false)" });
+    log::info!("hf_elite_pilots: missile dodge {}", if config.missile_beam { "MBEAM (square across the missile from 3 s out)" } else { "older rules (missile_beam false)" });
     store(&SHELL_WEIGHT, clamp(config.shell_dodge_weight, 0.0, 20.0, 4.0));
     store(&SHELL_HORIZON, clamp(config.shell_dodge_horizon, 0.0, 5.0, 2.5));
     store(&SHELL_MARGIN, clamp(config.shell_dodge_margin, 0.0, 1000.0, 80.0));
@@ -6183,7 +6191,7 @@ unsafe extern "C" fn init() -> bool {
     store(&REGROUP_WEIGHT, clamp(config.retreat_regroup_weight, 0.0, 10.0, 4.0));
     store(&REGROUP_DISTANCE, clamp(config.retreat_regroup_distance, 0.0, 3000.0, 600.0));
     if std::slice::from_raw_parts(STATS_LOOKUP as *const u8, STATS_LOOKUP_PROLOGUE.len()) != &STATS_LOOKUP_PROLOGUE[..] {
-        log::warn!("hf_elite_pilot: stats lookup {STATS_LOOKUP:#x} differs: missile sidestep off");
+        log::warn!("hf_elite_pilots: stats lookup {STATS_LOOKUP:#x} differs: missile sidestep off");
         store(&MISSILE_RANGE, 0.0);
     }
     let default = match config.default_profile.to_ascii_lowercase().as_str() {
@@ -6213,19 +6221,19 @@ unsafe extern "C" fn init() -> bool {
         .and_then(|_| install_steer_hook(&mut session))
         .and_then(|_| precombat::install(&mut session));
     if let Err(error) = prepared {
-        log::error!("hf_elite_pilot: not installed: {error}");
+        log::error!("hf_elite_pilots: not installed: {error}");
         return false;
     }
     if let Err(error) = session.install_permanently() {
-        log::error!("hf_elite_pilot: installing the hooks failed: {error}");
+        log::error!("hf_elite_pilots: installing the hooks failed: {error}");
         return false;
     }
     log::info!(
-        "hf_elite_pilot: installed (default profile {}, artillerie = {factor} x reach up to {max}, keep-away {keep_away} weight {weight}; buttons on the planning screen)",
+        "hf_elite_pilots: installed (default profile {}, artillerie = {factor} x reach up to {max}, keep-away {keep_away} weight {weight}; buttons on the planning screen)",
         profile_name(default)
     );
     log::info!(
-        "hf_elite_pilot: artillerie enemy reach x{}, dodge {} (range {}, width {}), missiles {} (range {}), caution: damage {} / pressure {} over {} s, retreat at {} parts or pressure {} for at least {} s, damage weight {} (standard too: {}); shells dodge {} ({} s ahead, margin {}, pressure {}), standard dodges: {}, get-under push removed in 1.14.2 (below_target_weight {} / below_target_offset {} ignored), retreat regroup {} (within {}), not between enemies {} (within {}), one close enemy at a time {} (within {}), minimum altitude {} (below y {}), open space {}, spacing {} (within {}), missile room {}, debug log {}",
+        "hf_elite_pilots: artillerie enemy reach x{}, dodge {} (range {}, width {}), missiles {} (range {}), caution: damage {} / pressure {} over {} s, retreat at {} parts or pressure {} for at least {} s, damage weight {} (standard too: {}); shells dodge {} ({} s ahead, margin {}, pressure {}), standard dodges: {}, get-under push removed in 1.14.2 (below_target_weight {} / below_target_offset {} ignored), retreat regroup {} (within {}), not between enemies {} (within {}), one close enemy at a time {} (within {}), minimum altitude {} (below y {}), open space {}, spacing {} (within {}), missile room {}, debug log {}",
         fload(&REACH_MARGIN), fload(&DODGE_WEIGHT), fload(&DODGE_RANGE), fload(&DODGE_TOLERANCE),
         fload(&MISSILE_WEIGHT), fload(&MISSILE_RANGE), fload(&CAUTION_GAIN), fload(&PRESSURE_GAIN),
         fload(&PRESSURE_MEMORY), fload(&RETREAT_HEALTH), fload(&RETREAT_PRESSURE), fload(&RETREAT_MIN_SECONDS), fload(&DAMAGE_PRESSURE), config.standard_retreat,
@@ -6236,49 +6244,49 @@ unsafe extern "C" fn init() -> bool {
     // Separate and optional: a clash at this site only turns the dodge boost off.
     match boost::install() {
         Ok(()) if config.dodge_boost > 1.0 => log::info!(
-            "hf_elite_pilot: dodge boost x{} for {} s (every {} s at most, strategic TWR >= {})",
+            "hf_elite_pilots: dodge boost x{} for {} s (every {} s at most, strategic TWR >= {})",
             config.dodge_boost, config.dodge_boost_seconds, config.dodge_boost_cooldown, config.dodge_boost_min_twr
         ),
         Ok(()) => {}
-        Err(error) => log::warn!("hf_elite_pilot: dodge boost not installed: {error}"),
+        Err(error) => log::warn!("hf_elite_pilots: dodge boost not installed: {error}"),
     }
     // v1.4, separate and optional: a clash at this site only turns the sprint off. Needs the boost hook (which holds
     // the engines at full power during a sprint, not the governor's overdrive).
     if config.sprint && !boost::hooked() {
-        log::warn!("hf_elite_pilot: sprint off (the engine command hook is not installed)");
+        log::warn!("hf_elite_pilots: sprint off (the engine command hook is not installed)");
     } else {
         match sprint::install() {
             Ok(()) if config.sprint => log::info!(
-                "hf_elite_pilot: sprint on (shot due or locked missile: wanted speed up to {:.0} u/s, engines at full power, not from {:.0} degrees)",
+                "hf_elite_pilots: sprint on (shot due or locked missile: wanted speed up to {:.0} u/s, engines at full power, not from {:.0} degrees)",
                 sprint::SPRINT_SPEED,
                 sprint::START_TEMPERATURE
             ),
             Ok(()) => {}
-            Err(error) => log::warn!("hf_elite_pilot: sprint not installed: {error}"),
+            Err(error) => log::warn!("hf_elite_pilots: sprint not installed: {error}"),
         }
     }
     // v1.7, separate and optional: a clash at this site only turns the fast thrust off.
     match fastthrust::install() {
         Ok(()) if config.fast_thrust => {
-            log::info!("hf_elite_pilot: fast thrust on (during a dodge the engines follow the new push at once, whatever their temperature)")
+            log::info!("hf_elite_pilots: fast thrust on (during a dodge the engines follow the new push at once, whatever their temperature)")
         }
-        Ok(()) => log::info!("hf_elite_pilot: fast thrust off (the game's engine smoothing is kept; fast_thrust in elite_pilot.json)"),
-        Err(error) => log::warn!("hf_elite_pilot: fast thrust not installed: {error}"),
+        Ok(()) => log::info!("hf_elite_pilots: fast thrust off (the game's engine smoothing is kept; fast_thrust in elite_pilots.json)"),
+        Err(error) => log::warn!("hf_elite_pilots: fast thrust not installed: {error}"),
     }
     // v1.22.0: allies target the nearest enemy (the game's SetLink, bytes checked)
     match target::check() {
-        Ok(()) if config.target_nearest => log::info!("hf_elite_pilot: allies target the nearest enemy (TARGET lines)"),
-        Ok(()) => log::info!("hf_elite_pilot: target choice left to the game (target_nearest false)"),
-        Err(error) => log::warn!("hf_elite_pilot: nearest target off: {error}"),
+        Ok(()) if config.target_nearest => log::info!("hf_elite_pilots: allies target the nearest enemy (TARGET lines)"),
+        Ok(()) => log::info!("hf_elite_pilots: target choice left to the game (target_nearest false)"),
+        Err(error) => log::warn!("hf_elite_pilots: nearest target off: {error}"),
     }
     // v1.5: missile flight rules, own flares, reload keep-away, friendly hold-fire (no hook of their own)
     match flares::check() {
-        Ok(()) if config.ally_flares => log::info!("hf_elite_pilot: allied flares on (under two locked missiles or more, in the wide turn)"),
+        Ok(()) if config.ally_flares => log::info!("hf_elite_pilots: allied flares on (under two locked missiles or more, in the wide turn)"),
         Ok(()) => {}
-        Err(error) => log::warn!("hf_elite_pilot: allied flares off: {error}"),
+        Err(error) => log::warn!("hf_elite_pilots: allied flares off: {error}"),
     }
     log::info!(
-        "hf_elite_pilot: missile wide turns {}, reload keep-away {} ({:.0} u), hold fire with a friend in the line of fire {}",
+        "hf_elite_pilots: missile wide turns {}, reload keep-away {} ({:.0} u), hold fire with a friend in the line of fire {}",
         config.missile_wide_turns,
         config.reload_keep_away,
         RELOAD_RANGE,
@@ -6287,68 +6295,68 @@ unsafe extern "C" fn init() -> bool {
     // v1.14.0: stock reload rate for every AI ship. Separate and optional: a clash at this site only turns it off.
     stock_reload::configure(config.ai_reload_stock, config.ally_damage_dealt);
     match stock_reload::install() {
-        Ok(true) => log::info!("hf_elite_pilot: reload hook: {}", stock_reload::summary()),
-        Ok(false) => log::info!("hf_elite_pilot: hf_ai's AI reload rates kept (ai_reload_stock false, ally_damage_dealt 1)"),
-        Err(error) => log::warn!("hf_elite_pilot: stock AI reload not installed: {error}"),
+        Ok(true) => log::info!("hf_elite_pilots: reload hook: {}", stock_reload::summary()),
+        Ok(false) => log::info!("hf_elite_pilots: hf_ai's AI reload rates kept (ai_reload_stock false, ally_damage_dealt 1)"),
+        Err(error) => log::warn!("hf_elite_pilots: stock AI reload not installed: {error}"),
     }
     // v1.21.0: allies take less damage, as the player's ship does. Separate and optional.
     damage::configure(config.ally_damage_taken);
     match damage::install() {
-        Ok(true) => log::info!("hf_elite_pilot: ALLYDMG allies take x {:.2} damage (ally_damage_taken), deal x {:.2} (ally_damage_dealt, gun reload)", damage::factor(), stock_reload::ally_rate()),
-        Ok(false) => log::info!("hf_elite_pilot: ALLYDMG off (ally_damage_taken 1)"),
-        Err(error) => log::warn!("hf_elite_pilot: ally damage factor not installed: {error}"),
+        Ok(true) => log::info!("hf_elite_pilots: ALLYDMG allies take x {:.2} damage (ally_damage_taken), deal x {:.2} (ally_damage_dealt, gun reload)", damage::factor(), stock_reload::ally_rate()),
+        Ok(false) => log::info!("hf_elite_pilots: ALLYDMG off (ally_damage_taken 1)"),
+        Err(error) => log::warn!("hf_elite_pilots: ally damage factor not installed: {error}"),
     }
     // v1.24.0: allies keep the mirror engine running when one engine locks. Separate and optional.
     mirror::configure(config.ally_mirror_engines);
     match mirror::install() {
-        Ok(true) => log::info!("hf_elite_pilot: MIRROR allies keep their mirror engine when one locks (ally_mirror_engines)"),
-        Ok(false) => log::info!("hf_elite_pilot: MIRROR off (ally_mirror_engines false)"),
-        Err(error) => log::warn!("hf_elite_pilot: mirror engine rule not installed: {error}"),
+        Ok(true) => log::info!("hf_elite_pilots: MIRROR allies keep their mirror engine when one locks (ally_mirror_engines)"),
+        Ok(false) => log::info!("hf_elite_pilots: MIRROR off (ally_mirror_engines false)"),
+        Err(error) => log::warn!("hf_elite_pilots: mirror engine rule not installed: {error}"),
     }
     // v1.18.0: test autopilot of the player's ship. Separate and optional (off by default).
     autopilot::configure(config.autopilot_player);
     // v1.20.0: test_draw_every uses the autopilot's per-frame hook, so it is set up first.
     match speed::configure_draw(config.test_draw_every) {
-        Ok(true) => log::warn!("hf_elite_pilot: DRAW one frame in {} (test_draw_every, tests only)", config.test_draw_every),
+        Ok(true) => log::warn!("hf_elite_pilots: DRAW one frame in {} (test_draw_every, tests only)", config.test_draw_every),
         Ok(false) => {}
-        Err(error) => log::warn!("hf_elite_pilot: test_draw_every not installed: {error}"),
+        Err(error) => log::warn!("hf_elite_pilots: test_draw_every not installed: {error}"),
     }
     match autopilot::install() {
-        Ok(true) if !config.autopilot_player => log::info!("hf_elite_pilot: per-frame AI task hook installed for test_draw_every (autopilot off)"),
-        Ok(true) => log::warn!("hf_elite_pilot: AUTOPILOT on: the game's AI flies the player's ship (autopilot_player true, tests only)"),
+        Ok(true) if !config.autopilot_player => log::info!("hf_elite_pilots: per-frame AI task hook installed for test_draw_every (autopilot off)"),
+        Ok(true) => log::warn!("hf_elite_pilots: AUTOPILOT on: the game's AI flies the player's ship (autopilot_player true, tests only)"),
         Ok(false) => {}
-        Err(error) => log::warn!("hf_elite_pilot: autopilot not installed: {error}"),
+        Err(error) => log::warn!("hf_elite_pilots: autopilot not installed: {error}"),
     }
     // v1.19.0: test speed (no frame limiter wait). Separate and optional (off by default).
     match speed::install(config.test_unlimited_speed) {
-        Ok(true) => log::warn!("hf_elite_pilot: SPEED on: no frame limiter wait, the game runs as fast as it can (test_unlimited_speed true, tests only)"),
+        Ok(true) => log::warn!("hf_elite_pilots: SPEED on: no frame limiter wait, the game runs as fast as it can (test_unlimited_speed true, tests only)"),
         Ok(false) => {}
-        Err(error) => log::warn!("hf_elite_pilot: test speed not installed: {error}"),
+        Err(error) => log::warn!("hf_elite_pilots: test speed not installed: {error}"),
     }
     // v1.13.4: the allies' player-rate reload (reload.rs, ally_player_reload / ally_reload_factor, site 0x1400554b3)
     // was removed at Stereosourcil's request (11/12); old keys left in behavior.json are ignored.
     // Separate and optional: a clash at this site only turns the hf_ai evasion override off.
     match evade::install() {
         Ok(()) if evade::wanted() => log::info!(
-            "hf_elite_pilot: hf_ai manoeuvres overridden on allied AI ships: missile evasion {}, tactics (aim dodge, dive) {} (their flares stay)",
+            "hf_elite_pilots: hf_ai manoeuvres overridden on allied AI ships: missile evasion {}, tactics (aim dodge, dive) {} (their flares stay)",
             config.override_hf_ai_evade, config.override_hf_ai_tactics
         ),
         Ok(()) => {}
-        Err(error) => log::warn!("hf_elite_pilot: hf_ai manoeuvre override not installed: {error}"),
+        Err(error) => log::warn!("hf_elite_pilots: hf_ai manoeuvre override not installed: {error}"),
     }
     // Its engine half (after the boost hook, which records the commands): only the course is overridden without it.
     match evade::install_engine() {
-        Ok(()) if evade::wanted() => log::info!("hf_elite_pilot: hf_ai's engine dash overridden too on those ticks"),
+        Ok(()) if evade::wanted() => log::info!("hf_elite_pilots: hf_ai's engine dash overridden too on those ticks"),
         Ok(()) => {}
-        Err(error) => log::warn!("hf_elite_pilot: hf_ai engine override not installed (course only): {error}"),
+        Err(error) => log::warn!("hf_elite_pilots: hf_ai engine override not installed (course only): {error}"),
     }
     // Separate and optional: a clash at this site only turns the overlay off.
     match overlay::install() {
         Ok(()) if config.debug_overlay => {
-            log::info!("hf_elite_pilot: in-battle overlay on (decisions and steering of allied AI ships)")
+            log::info!("hf_elite_pilots: in-battle overlay on (decisions and steering of allied AI ships)")
         }
         Ok(()) => {}
-        Err(error) => log::warn!("hf_elite_pilot: in-battle overlay not installed: {error}"),
+        Err(error) => log::warn!("hf_elite_pilots: in-battle overlay not installed: {error}"),
     }
     true
 }

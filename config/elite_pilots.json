@@ -89,7 +89,7 @@
   "ak100_reserve_distance": 1000.0,
   "sprite_standard": "order_unset",
   "sprite_artillery": "order_bombing_on",
-  "sprite_artillery_file": "Modloader\\config\\elite_pilot_artillery.png",
+  "sprite_artillery_file": "Modloader\\config\\elite_pilots_artillery.png",
   "button_offset_x": 0.0,
   "button_offset_y": 0.0,
   "require_hf_ai": false

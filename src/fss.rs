@@ -68,14 +68,14 @@ const USE_EXTINGUISHER_BYTES: [u8; 10] = [0x48, 0x89, 0x5c, 0x24, 0x10, 0x48, 0x
 pub fn configure(on: bool) {
     let found = unsafe { (USE_EXTINGUISHER as *const [u8; 10]).read_unaligned() };
     let on = if on && found != USE_EXTINGUISHER_BYTES {
-        log::warn!("hf_elite_pilot: Creature_UseExtinguisher bytes differ ({found:02x?}): fire suppression reflex off");
+        log::warn!("hf_elite_pilots: Creature_UseExtinguisher bytes differ ({found:02x?}): fire suppression reflex off");
         false
     } else {
         on
     };
     ENABLED.store(on, Ordering::Relaxed);
     log::info!(
-        "hf_elite_pilot: allied AI ships use a fire suppression charge only on a burning fuel tank within {REACH} units of a module (never the last charge): {on}"
+        "hf_elite_pilots: allied AI ships use a fire suppression charge only on a burning fuel tank within {REACH} units of a module (never the last charge): {on}"
     );
 }
 
@@ -155,7 +155,7 @@ pub unsafe fn maybe_use(ship: usize, now: f64, _missile_in: f32) -> Option<&'sta
     let use_extinguisher: UseExtinguisherFn = std::mem::transmute(USE_EXTINGUISHER);
     use_extinguisher(ship);
     log::info!(
-        "hf_elite_pilot: FSS {ship:#x} used a fire suppression charge (tank burning): {charges:.0} left before, tank T {temperature:.0}, fuel {fuel:.0}, module {d:.0} u"
+        "hf_elite_pilots: FSS {ship:#x} used a fire suppression charge (tank burning): {charges:.0} left before, tank T {temperature:.0}, fuel {fuel:.0}, module {d:.0} u"
     );
     Some("tank burning")
 }

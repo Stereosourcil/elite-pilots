@@ -94,7 +94,7 @@ unsafe fn drive() {
     let kind = read::<i32>(ship + OFF_KIND);
     if LAST.swap(ship, Ordering::Relaxed) != ship {
         log::info!(
-            "hf_elite_pilot: AUTOPILOT the game's AI flies the player's ship {ship:#x} (kind {kind}, state {}, editor {}, arcade {})",
+            "hf_elite_pilots: AUTOPILOT the game's AI flies the player's ship {ship:#x} (kind {kind}, state {}, editor {}, arcade {})",
             read::<i32>(ship + OFF_DRIVER_STATE),
             read::<u8>(IS_IN_EDITOR),
             read::<u8>(IS_ARCADE_BATTLE),
@@ -167,7 +167,7 @@ unsafe fn log_aim(ship: usize, aim: f32, before: f32) {
         }
     }
     log::info!(
-        "hf_elite_pilot: AUTOAIM {ship:#x} | ai aim {:.1} deg | player aim before {:.1} deg | guns on aim {on}/{total} (error deg / loaded):{guns} | range {:.0}",
+        "hf_elite_pilots: AUTOAIM {ship:#x} | ai aim {:.1} deg | player aim before {:.1} deg | guns on aim {on}/{total} (error deg / loaded):{guns} | range {:.0}",
         aim.to_degrees(),
         before.to_degrees(),
         read::<f32>(ship + OFF_RANGE),
@@ -181,7 +181,7 @@ unsafe extern "C" fn on_ai_task() {
         return;
     }
     if catch_unwind(AssertUnwindSafe(|| drive())).is_err() && !LOGGED_PANIC.swap(true, Ordering::Relaxed) {
-        log::error!("hf_elite_pilot: a panic was caught in the autopilot and ignored");
+        log::error!("hf_elite_pilots: a panic was caught in the autopilot and ignored");
     }
 }
 

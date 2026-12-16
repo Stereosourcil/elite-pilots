@@ -173,13 +173,13 @@ pub unsafe fn info(ship: usize, now: f64) -> Info {
     let before = m.get(&ship).and_then(|e| e.2);
     if before.map_or(true, |b| b.0 != shown.0) {
         log::info!(
-            "hf_elite_pilot: CALIBRE enemy {ship:#x} | gun calibre keys {keys:?} (first gun {first}) | heavy (key {heavy_key}) {}",
+            "hf_elite_pilots: CALIBRE enemy {ship:#x} | gun calibre keys {keys:?} (first gun {first}) | heavy (key {heavy_key}) {}",
             if i.heavy { "yes: kept at a distance, no UNDER / OVER" } else { "no" }
         );
     }
     if before.map_or(true, |b| (b.1 - shown.1).abs() >= 10) {
         log::info!(
-            "hf_elite_pilot: TOPARMOR enemy {ship:#x} | plates {plates} | columns {ncols} | top armour {:.0} % (bottom {:.0} %)",
+            "hf_elite_pilots: TOPARMOR enemy {ship:#x} | plates {plates} | columns {ncols} | top armour {:.0} % (bottom {:.0} %)",
             top * 100.0,
             bottom * 100.0
         );

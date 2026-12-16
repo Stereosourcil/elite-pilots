@@ -36,7 +36,7 @@ def side_lines(path, starts):
     fires = collections.defaultdict(list)  # (b, '0x..') -> [(t, burning)] (1.27.4+ logs)
     burning = set()
     for l in open(path, encoding='utf-8', errors='replace'):
-        if 'hf_elite_pilot:' not in l and 'hf_behavior:' not in l:
+        if 'hf_elite_pilot' not in l and 'hf_behavior:' not in l:
             continue
         w = shells.secs(l[11:19])
         b = shells.battle_of(w, starts)

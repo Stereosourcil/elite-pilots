@@ -46,7 +46,7 @@ def read_log(path):
         if w is None:
             continue
         if info['version'] is None:
-            m = re.search(r'(?:hf_behavior|hf_elite_pilot) (v[0-9.]+)', line)
+            m = re.search(r'(?:hf_behavior|hf_elite_pilots?) (v[0-9.]+)', line)
             if m:
                 info['version'] = m[1]
         if 'ALLY battle start' in line:

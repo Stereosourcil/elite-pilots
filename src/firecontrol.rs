@@ -296,10 +296,10 @@ pub unsafe fn tick(ship: usize) {
                 continue;
             }
             if ak && !FIRST_GUN.swap(true, Ordering::Relaxed) {
-                log::info!("hf_elite_pilot: AK-100 fire control: first 100 mm gun found on an ally ({ship:#x}, gun {gun:#x})");
+                log::info!("hf_elite_pilots: AK-100 fire control: first 100 mm gun found on an ally ({ship:#x}, gun {gun:#x})");
             }
             if molot && !FIRST_MOLOT.swap(true, Ordering::Relaxed) {
-                log::info!("hf_elite_pilot: D-80 fire control: first 130 mm gun found on an ally ({ship:#x}, gun {gun:#x})");
+                log::info!("hf_elite_pilots: D-80 fire control: first 130 mm gun found on an ally ({ship:#x}, gun {gun:#x})");
             }
             let t = read::<f32>(gun + OFF_RATE_TIMER);
             if !t.is_finite() {
@@ -385,7 +385,7 @@ pub unsafe fn tick(ship: usize) {
                             stretched += 1;
                             if !(if molot { &FIRST_MOLOT_VOLLEY } else { &FIRST_VOLLEY }).swap(true, Ordering::Relaxed) {
                                 log::info!(
-                                    "hf_elite_pilot: AK-100 volley: first volley of an ally ({ship:#x}), all its {} guns fire together",
+                                    "hf_elite_pilots: AK-100 volley: first volley of an ally ({ship:#x}), all its {} guns fire together",
                                     if molot { "130 mm" } else { "100 mm" }
                                 );
                             }
@@ -450,7 +450,7 @@ pub unsafe fn tick(ship: usize) {
                 if !(now >= last && now - last < 5.0) {
                     m.insert(key, now);
                     log::info!(
-                        "hf_elite_pilot: HOLDFIRE {ship:#x} t {now:.2}: {friend_held} gun(s) held, {} {f:#x} in the line of fire",
+                        "hf_elite_pilots: HOLDFIRE {ship:#x} t {now:.2}: {friend_held} gun(s) held, {} {f:#x} in the line of fire",
                         if read::<u8>(f + OFF_AI_FLAG) == 0 { "the player" } else { "ally" }
                     );
                 }
@@ -467,7 +467,7 @@ pub unsafe fn tick(ship: usize) {
                 m.insert(ship, now);
                 let d = target_distance(ship);
                 log::info!(
-                    "hf_elite_pilot: AK-100 fire control {ship:#x}: target {d:.0} u, interval x{:.2} ({stretched} gun(s)), {held} holding the reserve | volleys {} with {} more gun(s) joined (all allies, total)",
+                    "hf_elite_pilots: AK-100 fire control {ship:#x}: target {d:.0} u, interval x{:.2} ({stretched} gun(s)), {held} holding the reserve | volleys {} with {} more gun(s) joined (all allies, total)",
                     factor.unwrap_or(1.0),
                     VOLLEY_COUNT.load(Ordering::Relaxed),
                     VOLLEY_JOINED.load(Ordering::Relaxed)

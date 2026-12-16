@@ -6,8 +6,8 @@ param([int]$Battles = 10, [int]$TitleWaitSeconds = 35)
 
 $ErrorActionPreference = "Stop"
 $Game = "E:\SteamLibrary\steamapps\common\HighFleet"
-$Built = Join-Path $PSScriptRoot "..\target\release\hf_elite_pilot.dll"
-$Installed = Join-Path $Game "Modloader\mods\hf_elite_pilot.dll"
+$Built = Join-Path $PSScriptRoot "..\target\release\hf_elite_pilots.dll"
+$Installed = Join-Path $Game "Modloader\mods\hf_elite_pilots.dll"
 function Log([string]$m) { Write-Host ("{0:HH:mm:ss} {1}" -f (Get-Date), $m) }
 
 # 1. Close the game (the window first, then the process).
@@ -25,7 +25,7 @@ if (Get-Process Highfleet -ErrorAction SilentlyContinue) { throw "the game is st
 Copy-Item $Built $Installed -Force
 $a = [IO.File]::ReadAllBytes((Resolve-Path $Built)); $b = [IO.File]::ReadAllBytes($Installed)
 if ($a.Length -ne $b.Length -or -not [Linq.Enumerable]::SequenceEqual($a, $b)) { throw "installed DLL differs from the build" }
-Log "installed hf_elite_pilot.dll ($($a.Length) bytes, identical)"
+Log "installed hf_elite_pilots.dll ($($a.Length) bytes, identical)"
 
 # 3. Start the game, click the title screen ("press mouse button"), then autotest's setup from the main menu.
 Start-Process (Join-Path $Game "Highfleet.exe") -WorkingDirectory $Game | Out-Null

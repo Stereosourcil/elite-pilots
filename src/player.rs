@@ -1,5 +1,5 @@
 //! Player log (v0.75): what the player's own ship meets and does, four times a second, to learn its good maneuvers.
-//! Nothing here changes any behaviour; it only writes "hf_elite_pilot: PLAYER ..." lines to the log (v0.92: also MTRACK
+//! Nothing here changes any behaviour; it only writes "hf_elite_pilots: PLAYER ..." lines to the log (v0.92: also MTRACK
 //! lines for the enemy missiles and the AMMO table, for the combat simulation).
 
 use std::sync::atomic::{AtomicBool, Ordering};
@@ -283,7 +283,7 @@ pub unsafe fn tick() {
         foes.iter().take(6).map(|f| format!("{:.0},{:.0},{:.0}{}", f.0, f.1, f.2, if f.3 { ",A" } else { "" })).collect();
     let foes_part = foes_part.join(" ");
     log::info!(
-        "hf_elite_pilot: PLAYER {p:#x} t {now:.2} hp {hp:.1}% x {x:.0} y {y:.0} v {vx:+.0} {vy:+.0} | {input} | {shells_part} | {missiles_part} | aimed {aimed} next {next_land:.2}s | enemies {enemies} nearest {near_d:.0} at {near_x:.0} {near_y:.0} | foes {foes_part}"
+        "hf_elite_pilots: PLAYER {p:#x} t {now:.2} hp {hp:.1}% x {x:.0} y {y:.0} v {vx:+.0} {vy:+.0} | {input} | {shells_part} | {missiles_part} | aimed {aimed} next {next_land:.2}s | enemies {enemies} nearest {near_d:.0} at {near_x:.0} {near_y:.0} | foes {foes_part}"
     );
     tracks(now);
 }
@@ -357,11 +357,11 @@ unsafe fn strack(now: f64) {
             }
         }
     }
-    log::info!("hf_elite_pilot: STRACK t {now:.2} | ships{ships} | shells{shells_part}");
+    log::info!("hf_elite_pilots: STRACK t {now:.2} | ships{ships} | shells{shells_part}");
     // v1.27.4: which friendly ships burn (a line when that changes), to tell fire damage from the rest
     if let Ok(mut last) = LAST_FIRES.try_lock() {
         if *last != burning {
-            log::info!("hf_elite_pilot: FIRES t {now:.2} |{burning}");
+            log::info!("hf_elite_pilots: FIRES t {now:.2} |{burning}");
             *last = burning;
         }
     }
@@ -385,7 +385,7 @@ unsafe fn tracks(now: f64) {
             }
             let (tx, ty, r) = (read::<f32>(owner + OFF_POS_X), read::<f32>(owner + OFF_POS_Y), read::<f32>(owner + OFF_RADIUS));
             log::info!(
-                "hf_elite_pilot: MTRACK t {now:.2} m {i} x {mx:.0} y {my:.0} v {mvx:+.0} {mvy:+.0} target {owner:#x} at {tx:.0} {ty:.0} r {r:.0}"
+                "hf_elite_pilots: MTRACK t {now:.2} m {i} x {mx:.0} y {my:.0} v {mvx:+.0} {mvy:+.0} target {owner:#x} at {tx:.0} {ty:.0} r {r:.0}"
             );
         }
     }
@@ -394,7 +394,7 @@ unsafe fn tracks(now: f64) {
     }
     let (begin, end) = (read::<usize>(AMMO_BEGIN), read::<usize>(AMMO_END));
     if !plausible(begin) || end <= begin || (end - begin) % AMMO_STRIDE != 0 || (end - begin) / AMMO_STRIDE > 256 {
-        log::info!("hf_elite_pilot: AMMO table not readable ({begin:#x}..{end:#x})");
+        log::info!("hf_elite_pilots: AMMO table not readable ({begin:#x}..{end:#x})");
         return;
     }
     for (i, a) in (begin..end).step_by(AMMO_STRIDE).enumerate() {
@@ -411,7 +411,7 @@ unsafe fn tracks(now: f64) {
         // the floats around the speed, to find the spread and the mass later
         let around: Vec<String> = (0x140..0x180).step_by(4).map(|o| format!("{:.3}", read::<f32>(a + o))).collect();
         log::info!(
-            "hf_elite_pilot: AMMO {i} {name} speed {:.0} | f140..f17c {}",
+            "hf_elite_pilots: AMMO {i} {name} speed {:.0} | f140..f17c {}",
             read::<f32>(a + AMMO_SPEED),
             around.join(" ")
         );
@@ -597,7 +597,7 @@ unsafe fn mend_log(t: &MendTrack, (end, how, next): (f64, &'static str, usize)) 
     };
     let hp_after = if live_ship(t.ship) { health(t.ship) * 100.0 } else { f32::NAN };
     log::info!(
-        "hf_elite_pilot: MEND {kind}{:x} t {end:.2} {how}{next_part} | {:.2} s after the last lock: d {d:.0} in {ttg:.2} s nose {nose:.0} straight pass {pass:.0} ship v {svx:+.0} {svy:+.0} across {across:+.0}{after} | hp {:.1} -> {hp_after:.1}",
+        "hf_elite_pilots: MEND {kind}{:x} t {end:.2} {how}{next_part} | {:.2} s after the last lock: d {d:.0} in {ttg:.2} s nose {nose:.0} straight pass {pass:.0} ship v {svx:+.0} {svy:+.0} across {across:+.0}{after} | hp {:.1} -> {hp_after:.1}",
         t.ship,
         end - t.last,
         t.hp

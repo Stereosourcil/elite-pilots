@@ -50,7 +50,7 @@ unsafe fn read<T: Copy>(address: usize) -> T {
 
 pub fn configure_ammo_boxes(on: bool) {
     NO_AMMO_BOX.store(on, Ordering::Relaxed);
-    log::info!("hf_elite_pilot: allied AI ships leave the battle when they have no ammo box left: {on}");
+    log::info!("hf_elite_pilots: allied AI ships leave the battle when they have no ammo box left: {on}");
 }
 
 fn plausible(p: usize) -> bool {
@@ -114,11 +114,11 @@ pub fn configure(threshold: f32, on_fire: bool) {
     let t = if threshold.is_finite() { threshold.clamp(0.0, 0.95) } else { 0.7 };
     THRESHOLD.store(t.to_bits(), Ordering::Relaxed);
     ON_FIRE.store(on_fire, Ordering::Relaxed);
-    log::info!("hf_elite_pilot: allied AI ships leave the battle when on fire with no fire suppression left: {on_fire}");
+    log::info!("hf_elite_pilots: allied AI ships leave the battle when on fire with no fire suppression left: {on_fire}");
     if t > 0.0 {
-        log::info!("hf_elite_pilot: allied AI ships leave the battle below {:.0}% of their parts", t * 100.0);
+        log::info!("hf_elite_pilots: allied AI ships leave the battle below {:.0}% of their parts", t * 100.0);
     } else {
-        log::info!("hf_elite_pilot: leaving the battle on damage is off");
+        log::info!("hf_elite_pilots: leaving the battle on damage is off");
     }
 }
 
@@ -168,7 +168,7 @@ pub unsafe fn maybe_order(ship: usize, hp: f32) -> bool {
     } else {
         format!("{:.0}% of its parts left (< {:.0}%)", hp * 100.0, t * 100.0)
     };
-    log::info!("hf_elite_pilot: LEAVING {ship:#x}: {why}, ordered out of the battle (role {role} -> {ROLE_OUT})");
+    log::info!("hf_elite_pilots: LEAVING {ship:#x}: {why}, ordered out of the battle (role {role} -> {ROLE_OUT})");
     true
 }
 
@@ -181,8 +181,8 @@ pub unsafe fn restore(ship: usize) {
     let now = read::<i32>(ship + OFF_ORDER_ROLE);
     if now == ROLE_OUT {
         (ship as *mut i32).byte_add(OFF_ORDER_ROLE).write_unaligned(previous);
-        log::info!("hf_elite_pilot: {ship:#x} back in the fleet, role {now} -> {previous}");
+        log::info!("hf_elite_pilots: {ship:#x} back in the fleet, role {now} -> {previous}");
     } else {
-        log::info!("hf_elite_pilot: {ship:#x} back in the fleet, role is {now} now, left alone");
+        log::info!("hf_elite_pilots: {ship:#x} back in the fleet, role is {now} now, left alone");
     }
 }

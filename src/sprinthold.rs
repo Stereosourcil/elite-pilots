@@ -37,11 +37,11 @@ pub unsafe fn configure(on: bool) {
         && std::slice::from_raw_parts(SET_SITE as *const u8, SET_BYTES.len()) == &SET_BYTES[..]
         && std::slice::from_raw_parts(STATS_LOOKUP as *const u8, STATS_LOOKUP_PROLOGUE.len()) == &STATS_LOOKUP_PROLOGUE[..];
     if on && !ok {
-        log::warn!("hf_elite_pilot: SPRINTHOLD off: the interceptor launch code at {CHECK_SITE:#x} / {SET_SITE:#x} differs");
+        log::warn!("hf_elite_pilots: SPRINTHOLD off: the interceptor launch code at {CHECK_SITE:#x} / {SET_SITE:#x} differs");
     }
     ENABLED.store(on && ok, Ordering::Relaxed);
     log::info!(
-        "hf_elite_pilot: interceptors (Sprint) {}",
+        "hf_elite_pilots: interceptors (Sprint) {}",
         if on && ok { "launched only at a missile chasing the ship (SPRINTHOLD)" } else { "as the game decides" }
     );
 }
@@ -77,7 +77,7 @@ pub unsafe fn tick(ship: usize) {
             chased_ship = owner;
             hold = owner != ship;
         } else if !NOT_MISSILE_LOGGED.swap(true, Ordering::Relaxed) {
-            log::info!("hf_elite_pilot: SPRINTHOLD {ship:#x} | first threat {threat:#x} is not a missile (category {category:#x}): left to the game");
+            log::info!("hf_elite_pilots: SPRINTHOLD {ship:#x} | first threat {threat:#x} is not a missile (category {category:#x}): left to the game");
         }
     }
     if hold && cd.is_finite() && cd < HOLD {
@@ -92,14 +92,14 @@ pub unsafe fn tick(ship: usize) {
     // the cooldown jumped up to 0.5: the game has just launched an interceptor at the first threat
     if let Some((_, _, prev)) = before {
         if cd.is_finite() && prev.is_finite() && cd > prev + 0.2 && cd > HOLD + 0.1 {
-            log::info!("hf_elite_pilot: SPRINT {ship:#x} launched at missile {threat:#x} (chasing {chased_ship:#x})");
+            log::info!("hf_elite_pilots: SPRINT {ship:#x} launched at missile {threat:#x} (chasing {chased_ship:#x})");
         }
     }
     if before.map_or(true, |b| b.0 != hold || (hold && b.1 != threat)) {
         if hold {
-            log::info!("hf_elite_pilot: SPRINTHOLD {ship:#x} | first threat missile {threat:#x} chases {chased_ship:#x} (not us): no interceptor");
+            log::info!("hf_elite_pilots: SPRINTHOLD {ship:#x} | first threat missile {threat:#x} chases {chased_ship:#x} (not us): no interceptor");
         } else if before.is_some_and(|b| b.0) {
-            log::info!("hf_elite_pilot: SPRINTHOLD {ship:#x} | released");
+            log::info!("hf_elite_pilots: SPRINTHOLD {ship:#x} | released");
         }
     }
     let after = read::<f32>(ship + OFF_INTERCEPT_CD);

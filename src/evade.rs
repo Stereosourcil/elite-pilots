@@ -279,10 +279,10 @@ unsafe fn after_hf_ai(creature: usize) {
     }
     if kind == "EVADE" {
         if !LOGGED_FIRST.swap(true, Ordering::Relaxed) {
-            log::info!("hf_elite_pilot: first hf_ai evasion overridden on an ally ({creature:#x}, hf_ai mode {mode}): it keeps this mod's course");
+            log::info!("hf_elite_pilots: first hf_ai evasion overridden on an ally ({creature:#x}, hf_ai mode {mode}): it keeps this mod's course");
         }
     } else if !LOGGED_FIRST_TACTIC.swap(true, Ordering::Relaxed) {
-        log::info!("hf_elite_pilot: first hf_ai tactic overridden on an ally ({creature:#x}, {kind}): it keeps this mod's course");
+        log::info!("hf_elite_pilots: first hf_ai tactic overridden on an ally ({creature:#x}, {kind}): it keeps this mod's course");
     }
 }
 
@@ -328,7 +328,7 @@ unsafe fn restore_engine(creature: usize, command: usize) {
 
 unsafe extern "C" fn on_engine_loop(creature: usize, command: usize) {
     if catch_unwind(AssertUnwindSafe(|| restore_engine(creature, command))).is_err() && !LOGGED_ENGINE_PANIC.swap(true, Ordering::Relaxed) {
-        log::error!("hf_elite_pilot: a panic was caught in the hf_ai engine override hook and ignored");
+        log::error!("hf_elite_pilots: a panic was caught in the hf_ai engine override hook and ignored");
     }
 }
 
@@ -359,7 +359,7 @@ pub unsafe fn install_engine() -> Result<(), String> {
 
 unsafe extern "C" fn on_after_hf_ai(creature: usize) {
     if catch_unwind(AssertUnwindSafe(|| after_hf_ai(creature))).is_err() && !LOGGED_PANIC.swap(true, Ordering::Relaxed) {
-        log::error!("hf_elite_pilot: a panic was caught in the hf_ai evasion override hook and ignored");
+        log::error!("hf_elite_pilots: a panic was caught in the hf_ai evasion override hook and ignored");
     }
 }
 

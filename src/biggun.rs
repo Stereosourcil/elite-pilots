@@ -121,7 +121,7 @@ pub unsafe fn tick(ship: usize, now: f64) {
         if m.get(&ship) != Some(&(held, target)) {
             m.insert(ship, (held, target));
             log::info!(
-                "hf_elite_pilot: BIGGUN {ship:#x} | {guns} gun(s) key {key} | target {target:#x} {size} parts / biggest enemy {most} | {}",
+                "hf_elite_pilots: BIGGUN {ship:#x} | {guns} gun(s) key {key} | target {target:#x} {size} parts / biggest enemy {most} | {}",
                 if held { "hold (target too small)" } else { "fire" }
             );
         }

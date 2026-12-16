@@ -112,7 +112,7 @@ unsafe extern "C" fn keep_running(creature: usize) -> u8 {
                 // v1.24.1: the line was written on every call (the count restarted at 0, so it was 1 again).
                 if first || e.0.elapsed().as_secs_f32() >= LOG_SECONDS {
                     log::info!(
-                        "hf_elite_pilot: MIRROR ally {creature:#x} engine kept running with a locked engine ({} engine ticks since last line)",
+                        "hf_elite_pilots: MIRROR ally {creature:#x} engine kept running with a locked engine ({} engine ticks since last line)",
                         e.1
                     );
                     *e = (now, 0);
@@ -125,7 +125,7 @@ unsafe extern "C" fn keep_running(creature: usize) -> u8 {
         Ok(keep) => keep as u8,
         Err(_) => {
             if !LOGGED_PANIC.swap(true, Ordering::Relaxed) {
-                log::error!("hf_elite_pilot: a panic was caught in the mirror engine hook and ignored");
+                log::error!("hf_elite_pilots: a panic was caught in the mirror engine hook and ignored");
             }
             0
         }

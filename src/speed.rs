@@ -82,7 +82,7 @@ pub fn install(on: bool) -> Result<bool, String> {
                 if flag.read_volatile() != 0 {
                     flag.write_volatile(0);
                     if !logged {
-                        log::info!("hf_elite_pilot: SPEED frame limiter off (CORE_USE_SLEEP 0x1403c0df0 set to 0)");
+                        log::info!("hf_elite_pilots: SPEED frame limiter off (CORE_USE_SLEEP 0x1403c0df0 set to 0)");
                         logged = true;
                     }
                 }

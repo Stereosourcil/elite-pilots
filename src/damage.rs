@@ -70,11 +70,11 @@ unsafe extern "C" fn on_damage(part: usize) {
         }
         DAMAGE.store(scaled.to_bits(), Ordering::Relaxed);
         if !LOGGED_FIRST.swap(true, Ordering::Relaxed) {
-            log::info!("hf_elite_pilot: ALLYDMG first hit on ally {owner:#x}: {damage:.1} -> {scaled:.1}");
+            log::info!("hf_elite_pilots: ALLYDMG first hit on ally {owner:#x}: {damage:.1} -> {scaled:.1}");
         }
     }));
     if result.is_err() && !LOGGED_PANIC.swap(true, Ordering::Relaxed) {
-        log::error!("hf_elite_pilot: a panic was caught in the ally damage hook and ignored");
+        log::error!("hf_elite_pilots: a panic was caught in the ally damage hook and ignored");
     }
 }
 

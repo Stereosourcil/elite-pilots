@@ -94,7 +94,7 @@ pub unsafe fn release(ship: usize) -> (u32, u32, f32) {
         }
     }
     if fired > 0 && !FIRST.swap(true, Ordering::Relaxed) {
-        log::info!("hf_elite_pilot: first flares dropped by this mod (ship {ship:#x}, {fired} launcher(s), {left:.0} flare(s) left)");
+        log::info!("hf_elite_pilots: first flares dropped by this mod (ship {ship:#x}, {fired} launcher(s), {left:.0} flare(s) left)");
     }
     (tried, fired, left)
 }
@@ -125,7 +125,7 @@ pub unsafe fn hold(ship: usize) -> u32 {
         held += 1;
     }
     if held > 0 && !FIRST_HOLD.swap(true, Ordering::Relaxed) {
-        log::info!("hf_elite_pilot: first late flares held on an ally (ship {ship:#x}, {held} launcher(s)): no flare in the last 1.5 s before a missile");
+        log::info!("hf_elite_pilots: first late flares held on an ally (ship {ship:#x}, {held} launcher(s)): no flare in the last 1.5 s before a missile");
     }
     held
 }

@@ -104,10 +104,10 @@ unsafe extern "C" fn on_countdown(part: usize, owner: usize, non_player: u64, ga
         let mode = if stock { 1 } else { 2 };
         if ENABLED.load(Ordering::Relaxed) && LOGGED_MODE.swap(mode, Ordering::Relaxed) != mode {
             if stock {
-                log::info!("hf_elite_pilot: RELOADSTOCK countdown stock | nothing to undo, AI ships reload at {wanted:.2}");
+                log::info!("hf_elite_pilots: RELOADSTOCK countdown stock | nothing to undo, AI ships reload at {wanted:.2}");
             } else {
                 log::info!(
-                    "hf_elite_pilot: RELOADSTOCK countdown hf_ai | allies {:.2} -> {wanted:.2}, enemies {:.2} -> {wanted:.2}",
+                    "hf_elite_pilots: RELOADSTOCK countdown hf_ai | allies {:.2} -> {wanted:.2}, enemies {:.2} -> {wanted:.2}",
                     f32::from_bits(HF_AI_ALLY.load(Ordering::Relaxed)),
                     f32::from_bits(HF_AI_ENEMY.load(Ordering::Relaxed)),
                 );
@@ -129,7 +129,7 @@ unsafe extern "C" fn on_countdown(part: usize, owner: usize, non_player: u64, ga
         }
     }));
     if result.is_err() && !LOGGED_PANIC.swap(true, Ordering::Relaxed) {
-        log::error!("hf_elite_pilot: a panic was caught in the stock reload hook and ignored");
+        log::error!("hf_elite_pilots: a panic was caught in the stock reload hook and ignored");
     }
 }
 

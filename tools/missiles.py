@@ -25,7 +25,7 @@ def load(path, starts):
     course = collections.defaultdict(list)
     sprints = collections.defaultdict(list)
     for l in open(path, encoding='utf-8', errors='replace'):
-        if 'hf_elite_pilot:' not in l:
+        if 'hf_elite_pilot' not in l:
             continue
         b = shells.battle_of(shells.secs(l[11:19]), starts)
         m = RE_M.search(l)

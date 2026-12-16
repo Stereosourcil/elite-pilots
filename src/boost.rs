@@ -283,7 +283,7 @@ unsafe extern "C" fn on_engine_commands(creature: usize, command: usize) {
         crate::evade::snapshot_engine(creature, command, now);
     }));
     if result.is_err() && !LOGGED_PANIC.swap(true, Ordering::Relaxed) {
-        log::error!("hf_elite_pilot: a panic was caught in the boost hook and ignored");
+        log::error!("hf_elite_pilots: a panic was caught in the boost hook and ignored");
     }
 }
 

@@ -72,7 +72,7 @@ pub unsafe fn watch_launch(ship: usize, now: f64) {
     if cd > LAUNCH_SEEN_CD && prev <= LAUNCH_SEEN_CD {
         let target = read::<usize>(ship + OFF_TARGET);
         m.insert(ship, (cd, now, target));
-        log::info!("hf_elite_pilot: OWNM {ship:#x} t {now:.2}: missile launched at {target:#x} (cooldown {cd:.2})");
+        log::info!("hf_elite_pilots: OWNM {ship:#x} t {now:.2}: missile launched at {target:#x} (cooldown {cd:.2})");
     } else {
         // a new battle restarts the clock
         let at = if now < at { f64::NEG_INFINITY } else { at };
@@ -91,7 +91,7 @@ pub fn configure(min: u32, max_vx: f32) {
     MIN_ARMOR.store(min, Ordering::Relaxed);
     MAX_VX.store(max_vx.to_bits(), Ordering::Relaxed);
     log::info!(
-        "hf_elite_pilot: allied AI missiles: only at a target with {min} armour plates or more (0 = any), never faster than {max_vx:.0} u/s horizontally (0 = no limit)"
+        "hf_elite_pilots: allied AI missiles: only at a target with {min} armour plates or more (0 = any), never faster than {max_vx:.0} u/s horizontally (0 = no limit)"
     );
 }
 
@@ -181,7 +181,7 @@ pub unsafe fn tick(ship: usize, now: f64) {
         if changed {
             m.insert(ship, (target, armour, speed, now));
             log::info!(
-                "hf_elite_pilot: MSAVE {ship:#x} t {now:.2}: target {target:#x} has {n} armour plate(s) (min {min}), speed x {vx:.0} u/s (max {max_vx:.0}): missiles {}",
+                "hf_elite_pilots: MSAVE {ship:#x} t {now:.2}: target {target:#x} has {n} armour plate(s) (min {min}), speed x {vx:.0} u/s (max {max_vx:.0}): missiles {}",
                 match (armour, speed) {
                     (true, true) => "kept (armour, speed)",
                     (true, false) => "kept (armour)",

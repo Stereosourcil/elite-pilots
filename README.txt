@@ -1,4 +1,4 @@
-Elite Pilot (hf_elite_pilot) 1.28.4 - comportements des alliés IA pour HighFleet (Steam 1.163)
+Elite Pilots (hf_elite_pilots) 1.29.0 - comportements des alliés IA pour HighFleet (Steam 1.163)
 ==========================================================================
 
 Nécessite hf_ally (sans lui il n'y a pas d'alliés en combat) ; ne touche pas
@@ -36,7 +36,7 @@ Choix du profil : écran de planification du combat (combat planning).
   Sous le bouton ALLY de chaque carte de vaisseau allié, un bouton
   à cliquer bascule entre Standard et Artillerie.
   Image du bouton : order_unset = Standard, un réticule = Artillerie
-  (fichier Modloader\config\elite_pilot_artillery.png ; modifiable avec
+  (fichier Modloader\config\elite_pilots_artillery.png ; modifiable avec
   sprite_standard / sprite_artillery / sprite_artillery_file).
   Le choix est gardé pour ce vaisseau pendant toute la session de jeu.
 
@@ -2188,7 +2188,7 @@ behavior.json :
   sprite_standard         image du bouton en Standard (défaut "order_unset")
   sprite_artillery        image du bouton en Artillerie (défaut "order_bombing_on")
   sprite_artillery_file   fichier image du bouton en Artillerie, depuis le dossier du jeu
-                          (défaut "Modloader\\config\\elite_pilot_artillery.png") ; vide ou
+                          (défaut "Modloader\\config\\elite_pilots_artillery.png") ; vide ou
                           absent = sprite_artillery
   button_offset_x/y       décale les boutons (unités écran, y vers le bas)
   require_hf_ai           true/false (défaut false depuis 1.28.4) : true = le jeu se
@@ -2473,3 +2473,14 @@ Résultat 1.26.2 (log 15/12 17:11, 30 combats, même comportement que 1.26.1) : 
     de hf_ai ; sans lui, les alliés restent pilotés par ce mod et les ennemis reprennent l'IA du jeu.
     Le log l'indique (« hf_ai not loaded »). Avant : le jeu se fermait avec un message. true garde
     l'ancien comportement (ta config garde true).
+
+1.29.0 (16/12) - le mod s'appelle Elite Pilots
+  - Nouveau nom : Elite Pilots. Fichier hf_elite_pilots.dll (au lieu de hf_elite_pilot.dll),
+    réglages Modloader\config\elite_pilots.json, image Modloader\config\elite_pilots_artillery.png,
+    lignes de log « hf_elite_pilots: ... ». Le dépôt GitHub devient Stereosourcil/elite-pilots.
+  - Mise à jour depuis Elite Pilot : retirer l'ancien hf_elite_pilot.dll du dossier mods (sinon les
+    deux se chargent). Au premier lancement, elite_pilot.json est copié dans elite_pilots.json (ou
+    behavior.json s'il n'y a que lui), avec le chemin de l'image mis au nouveau nom. L'ancien fichier
+    reste là, il n'est plus lu.
+  - Outils (rapport.py, deep.py, missiles.py, autotest.ps1, iterate.ps1) et simulateur : lisent les
+    trois noms (hf_behavior, hf_elite_pilot, hf_elite_pilots). Aucun changement de comportement.

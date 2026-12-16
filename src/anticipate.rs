@@ -130,7 +130,7 @@ pub fn configure_dodge(lead: f32, same_line: bool, recross: bool, pre_slide: boo
     PRE_SLIDE.store(pre_slide, Ordering::Relaxed);
     LOCKED_REVERSE.store(locked_reverse, Ordering::Relaxed);
     log::info!(
-        "hf_elite_pilot: shot dodge v1.28.3: reverse {lead:.2} s before the shot, same line keep {same_line}, recross {recross}, pre-slide {pre_slide}, locked reverse {locked_reverse}"
+        "hf_elite_pilots: shot dodge v1.28.3: reverse {lead:.2} s before the shot, same line keep {same_line}, recross {recross}, pre-slide {pre_slide}, locked reverse {locked_reverse}"
     );
 }
 
@@ -238,7 +238,7 @@ const VOLLEY_GAP: f64 = 2.0;
 pub fn configure(on: bool) {
     ENABLED.store(on, Ordering::Relaxed);
     log::info!(
-        "hf_elite_pilot: shot anticipation v3 (full thrust across the line of fire from the gun's aim, {LEAD} s before an enemy shot, one side held to the landing and through the volley, no weave): {on}"
+        "hf_elite_pilots: shot anticipation v3 (full thrust across the line of fire from the gun's aim, {LEAD} s before an enemy shot, one side held to the landing and through the volley, no weave): {on}"
     );
 }
 

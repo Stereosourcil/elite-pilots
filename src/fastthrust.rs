@@ -163,7 +163,7 @@ unsafe extern "C" fn on_filter(creature: usize) {
         r.ticks = r.ticks.saturating_add(1);
     }));
     if result.is_err() && !LOGGED_PANIC.swap(true, Ordering::Relaxed) {
-        log::error!("hf_elite_pilot: a panic was caught in the fast thrust hook and ignored");
+        log::error!("hf_elite_pilots: a panic was caught in the fast thrust hook and ignored");
     }
 }
 

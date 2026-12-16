@@ -361,7 +361,7 @@ unsafe fn draw() {
 extern "C" fn on_hud() {
     let result = std::panic::catch_unwind(|| unsafe { draw() });
     if result.is_err() && !LOGGED_PANIC.swap(true, Ordering::Relaxed) {
-        log::error!("hf_elite_pilot: a panic was caught in the overlay and ignored");
+        log::error!("hf_elite_pilots: a panic was caught in the overlay and ignored");
     }
 }
 
