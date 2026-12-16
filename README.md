@@ -29,7 +29,10 @@ Sur l'écran de préparation du combat, un bouton sous chaque carte de vaisseau 
 
 ## Installation
 
-Il faut d'abord le [Highfleet-Modloader de logdot](https://github.com/logdot/Highfleet-Modloader) et le mod **hf_ai**. Elite Pilot refuse de démarrer sans hf_ai. Il fonctionne aussi à côté de hf_ally.
+Il faut d'abord le [Highfleet-Modloader de logdot](https://github.com/logdot/Highfleet-Modloader) et deux mods :
+
+- **hf_ally**, qui fait combattre les vaisseaux alliés à vos côtés. Sans lui il n'y a pas d'alliés en combat, donc rien à piloter ;
+- **hf_ai**. Elite Pilot refuse de démarrer sans lui.
 
 1. Télécharger `hf_elite_pilot.dll` dans la page [Releases](https://github.com/Stereosourcil/elite-pilot/releases) (ou le compiler, voir plus bas) et le copier dans `<HighFleet>\Modloader\mods\`.
 2. Copier `config\elite_pilot.json` dans `<HighFleet>\Modloader\config\`. S'il manque, le mod le crée tout seul au premier lancement.
