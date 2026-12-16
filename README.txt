@@ -1,4 +1,4 @@
-Elite Pilots (hf_elite_pilots) 1.30.0 - comportements des alliés IA pour HighFleet (Steam 1.163)
+Elite Pilots (hf_elite_pilots) 1.30.1 - comportements des alliés IA pour HighFleet (Steam 1.163)
 ==========================================================================
 
 Nécessite hf_ally (sans lui il n'y a pas d'alliés en combat) ; ne touche pas
@@ -2521,3 +2521,18 @@ Résultat 1.26.2 (log 15/12 17:11, 30 combats, même comportement que 1.26.1) : 
     comme d'habitude, sans côté imposé. Avant, ce tir n'était prévu que si la ligne passait à
     moins de 160 u. Log : tag LINEFIRE n.
   - Nouveaux réglages flare_volley et flare_dodge_speed (ajoutés à ta config).
+
+1.30.1 (16/12) - ISOLATED : vers l'ennemi au chemin le moins exposé
+  - Correction combat 2 +53,5 s (log 22:04) : « il y a une ouverture, je me serais mis là pour
+    sortir du bord et m'approcher de la cible isolée E5 en restant peu exposé ». La règle des
+    800 u avait pris l'ennemi en bas à droite : A2 descendait le long du bord droit vers lui, et
+    1 à 3 canons le visaient aussitôt. CROWD n'y était pour rien.
+  - Quand rien ne vise l'allié (pas de canon, de tir prévu ni de missile), il va vers l'ennemi
+    dont le chemin en ligne droite est le moins exposé, et plus seulement vers un ennemi à 800 u
+    des autres. Exposition d'un chemin : chaque canon ennemi armé (la cible comprise) dont la
+    ligne de visée passe près du chemin (tolérance et portée de l'esquive, 9 points le long du
+    chemin) compte 1 ; un chemin le long d'un bord (au-delà de x 1150, à moins de 45° de la
+    verticale) ou du sol compte 0,5 de plus. À égalité, le plus proche.
+  - La cible est gardée au moins 2 s, puis tant que son chemin ne dépasse pas le meilleur de
+    plus de 0,5. L'approche s'arrête toujours à 900 u (le STRIKE peut alors partir).
+  - Log : ISOLATED allié -> ennemi | path exposure | candidats (exposition, distance).

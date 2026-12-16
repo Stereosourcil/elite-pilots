@@ -272,10 +272,25 @@ const STRIKE_WHY_SECONDS: f64 = 20.0;
 /// l'ennemi le plus isolé"): nothing aimed at the ship, no shot due, no missile, no strike, no UNDER point: the course goes
 /// to the enemy farthest from the other enemies (at least ISOLATED_GAP from them) until within ISOLATED_STOP of it
 /// (STRIKE_RANGE: from there the strike can start).
+/// v1.30.0: no longer used (the least exposed path decides, see ISOLATED_SAMPLES).
+#[allow(dead_code)]
 const ISOLATED_GAP: f32 = 800.0;
 const ISOLATED_STOP: f32 = STRIKE_RANGE;
-/// Per ally: the isolated enemy it goes to (logged once per approach).
-static ISOLATED: Mutex<Option<HashMap<usize, usize>>> = Mutex::new(None);
+/// v1.30.0 (Stereosourcil, 22:04 log combat 2 +53.5 s: "il y a une ouverture, je me serais mis là pour sortir du bord et
+/// m'approcher de la cible isolée E5 en restant peu exposé"; the gap rule took the enemy at the bottom right, A2 flew
+/// down the right edge toward it and 1 to 3 guns aimed at it at once): the target is the enemy whose straight path is
+/// the least exposed. A path's exposure: every armed enemy gun (the target's included) whose aim line passes within
+/// the dodge tolerance of one of ISOLATED_SAMPLES + 1 points along it, within the dodge range, counts 1; a path
+/// along a side edge (ship or target past EDGE_X, path within 45 degrees of vertical) or along the ground (both
+/// below GROUND_FLOOR_Y - EDGE_DEPTH, within 45 degrees of horizontal) adds ISOLATED_EDGE_COST. Ties: the nearer one.
+/// The target is kept ISOLATED_HOLD_SECONDS at least, then while its path is no more than ISOLATED_SWITCH_MARGIN
+/// more exposed than the best one.
+const ISOLATED_SAMPLES: u32 = 8;
+const ISOLATED_EDGE_COST: f32 = 0.5;
+const ISOLATED_HOLD_SECONDS: f64 = 2.0;
+const ISOLATED_SWITCH_MARGIN: f32 = 0.5;
+/// Per ally: the enemy it goes to, since when (logged once per approach).
+static ISOLATED: Mutex<Option<HashMap<usize, (usize, f64)>>> = Mutex::new(None);
 /// Per ally: the enemy it strikes (logged once per strike).
 /// v1.26.0: (enemy, start time, start distance, start health) for the STRIKE end line.
 /// v1.26.1: + last tick seen (an entry not refreshed for STRIKE_STALE_SECONDS is dropped without an end line).
@@ -5243,39 +5258,80 @@ unsafe fn artillery_steer(creature: usize) {
             }
         }
     }
-    // 50. v1.17.2, ISOLATED (see ISOLATED_GAP): idle, toward the enemy farthest from the others.
+    // 50. v1.17.2, ISOLATED: idle, toward an enemy; v1.30.0: the one with the least exposed path (see ISOLATED_SAMPLES).
     let mut isolated_on = false;
     {
-        let mut target: Option<(usize, f32, f32, f32, f32)> = None;
+        let now_i = read::<f64>(CLOCK);
+        // (enemy, x, y, distance, exposure)
+        let mut cands: Vec<(usize, f32, f32, f32, f32)> = Vec::new();
         if !leaving && dodges && !strike_on && aimed_at == 0 && missiles_on_us == 0 && shots.is_empty()
             && under_target.is_none() && sx.is_finite() && sy.is_finite()
         {
-            let mut best = -1.0f32;
-            for (i, (&(ex, ey), &e)) in enemy_pos.iter().zip(&enemy_ships).enumerate() {
-                let gap = enemy_pos
-                    .iter()
-                    .enumerate()
-                    .filter(|&(j, _)| j != i)
-                    .map(|(_, &(ox_, oy_))| (ox_ - ex).hypot(oy_ - ey))
-                    .fold(f32::INFINITY, f32::min);
-                if gap.is_finite() && gap >= ISOLATED_GAP && gap > best {
-                    best = gap;
-                    target = Some((e, ex, ey, (ex - sx).hypot(ey - sy), gap));
+            // the armed enemy guns and their aim lines (position, unit aim)
+            let mut guns: Vec<(f32, f32, f32, f32)> = Vec::new();
+            for &g in &enemy_ships {
+                if !live_ship(g) || read::<u8>(g + OFF_AI_FLAG) == 0 || disarmed(g) {
+                    continue;
+                }
+                let (gx, gy) = (read::<f32>(g + OFF_POS_X), read::<f32>(g + OFF_POS_Y));
+                let (ax_, ay_) = (read::<f32>(g + OFF_AI_AIM), read::<f32>(g + OFF_AI_AIM + 4));
+                let len = ax_.hypot(ay_);
+                if gx.is_finite() && gy.is_finite() && len.is_finite() && len > 0.1 && guns.len() < 32 {
+                    guns.push((gx, gy, ax_ / len, ay_ / len));
                 }
             }
-            if target.is_some_and(|t| !(t.3.is_finite() && t.3 > ISOLATED_STOP)) {
-                target = None;
+            for (&(ex, ey), &e) in enemy_pos.iter().zip(&enemy_ships) {
+                let d = (ex - sx).hypot(ey - sy);
+                if !(d.is_finite() && d > ISOLATED_STOP) || cands.len() >= 16 {
+                    continue;
+                }
+                let mut exposure = 0.0f32;
+                for &(gx, gy, ux, uy) in &guns {
+                    let hit = (0..=ISOLATED_SAMPLES).any(|k| {
+                        let f = k as f32 / ISOLATED_SAMPLES as f32;
+                        let (qx, qy) = (sx + (ex - sx) * f - gx, sy + (ey - sy) * f - gy);
+                        let along = qx * ux + qy * uy;
+                        along > 0.0 && along < dodge_range && (qx * uy - qy * ux).abs() < dodge_tolerance
+                    });
+                    if hit {
+                        exposure += 1.0;
+                    }
+                }
+                let (dx_, dy_) = ((ex - sx) / d, (ey - sy) / d);
+                let along_side = (sx.abs() > EDGE_X || ex.abs() > EDGE_X) && dy_.abs() > 0.7;
+                let along_ground = sy > GROUND_FLOOR_Y - EDGE_DEPTH && ey > GROUND_FLOOR_Y - EDGE_DEPTH && dx_.abs() > 0.7;
+                if along_side || along_ground {
+                    exposure += ISOLATED_EDGE_COST;
+                }
+                cands.push((e, ex, ey, d, exposure));
             }
         }
+        let best = cands
+            .iter()
+            .copied()
+            .min_by(|a, b| (a.4, a.3).partial_cmp(&(b.4, b.3)).unwrap_or(std::cmp::Ordering::Equal));
         if let Ok(mut g) = ISOLATED.try_lock() {
             let m = g.get_or_insert_with(HashMap::new);
-            match target {
-                Some((e, ex, ey, d, gap)) => {
+            // the current target is kept a while, then while its path stays nearly as good
+            let kept = m.get(&creature).copied().and_then(|(e0, since)| {
+                cands.iter().copied().find(|c| c.0 == e0).filter(|c| {
+                    now_i >= since && (now_i - since < ISOLATED_HOLD_SECONDS || best.map_or(true, |b| c.4 <= b.4 + ISOLATED_SWITCH_MARGIN))
+                }).map(|c| (c, since))
+            });
+            let chosen = kept.or_else(|| best.map(|b| (b, now_i)));
+            match chosen {
+                Some(((e, ex, ey, d, exposure), since)) => {
                     if m.len() > 64 && !m.contains_key(&creature) {
                         m.clear();
                     }
-                    if m.insert(creature, e) != Some(e) && DEBUG_LOG.load(Ordering::Relaxed) {
-                        log::info!("hf_elite_pilots: ISOLATED {creature:#x} -> {e:#x} | {gap:.0} u from the other enemies | at {d:.0} u");
+                    let fresh = m.get(&creature).map(|v| v.0) != Some(e);
+                    m.insert(creature, (e, since));
+                    if fresh && DEBUG_LOG.load(Ordering::Relaxed) {
+                        let others: String = cands
+                            .iter()
+                            .map(|c| format!(" {:#x} {:.1} at {:.0} u,", c.0, c.4, c.3))
+                            .collect();
+                        log::info!("hf_elite_pilots: ISOLATED {creature:#x} -> {e:#x} | path exposure {exposure:.1} | at {d:.0} u | candidates{others}");
                     }
                     let n = nx.hypot(ny);
                     let n = if n.is_finite() && n > 1.0e-3 { n } else { 1.0 };
