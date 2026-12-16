@@ -33,7 +33,7 @@ Profils (choisis vaisseau par vaisseau) :
 hf_ai continue d'appliquer ses esquives et l'évitement des missiles.
 
 Choix du profil : écran de planification du combat (combat planning).
-  Sous le bouton ALLY de chaque carte de vaisseau allié, un bouton
+  Au-dessus de chaque carte de vaisseau allié, un bouton
   à cliquer bascule entre Standard et Artillerie.
   Image du bouton : order_unset = Standard, un réticule = Artillerie
   (fichier Modloader\config\elite_pilots_artillery.png ; modifiable avec

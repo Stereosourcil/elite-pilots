@@ -26,7 +26,7 @@ Le comportement n'a pas été réglé au feeling. La plupart des règles viennen
 
 ## Profils
 
-Elite Pilots ajoute un nouveau bouton sur l'écran de préparation du combat, sous chaque carte de vaisseau allié. Il permet de choisir son profil :
+Elite Pilots ajoute un nouveau bouton sur l'écran de préparation du combat, au-dessus de chaque carte de vaisseau allié. Il permet de choisir son profil :
 
 - **Standard** : le vaisseau garde la distance de combat du jeu de base, avec toutes les améliorations de pilotage.
 - **Artillerie** : le vaisseau se bat de plus loin, à la portée de ses armes, et reste hors de portée des ennemis autant que possible.
