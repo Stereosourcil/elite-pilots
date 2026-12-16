@@ -44,7 +44,7 @@ Tout est fait par rétro-ingénierie de l'exécutable : le mod ne marche **que s
 
 Tout se règle dans `elite_pilots.json`. Les valeurs par défaut sont celles que j'utilise. Chaque réglage est expliqué dans `README.txt`, à la version où il est apparu. Quelques réglages expérimentaux sont coupés par défaut (ceux qui commencent par `shot_`) : ce sont des essais qui n'ont pas encore montré de gain.
 
-Pour analyser vos propres combats, `debug_log` et `player_log` écrivent la trajectoire de chaque vaisseau, obus et missile dans le log du jeu. Le script `tools\rapport.py` en tire un résumé.
+Pour analyser vos propres combats, `debug_log` et `player_log` écrivent la trajectoire de chaque vaisseau, obus et missile dans le log du jeu.
 
 ## Remerciements
 
