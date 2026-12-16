@@ -2,6 +2,8 @@
 
 A mod for **HighFleet** (Steam version 1.163) that takes over the flying of your allied ships in combat.
 
+I made it to make the [highfleet-allies](https://github.com/mxtrnhf/highfleet-allies) mod playable in a campaign. Allies are only worth bringing along if they survive the fight, so the whole point is to make them smarter.
+
 Out of the box, HighFleet's allies fly like the enemy AI: they soak up a lot of fire, bunch up together and usually end up blowing up. Elite Pilots tries to make them fly like a careful player. They dodge shells at the right moment, turn across incoming missiles, keep their distance and watch their engine temperature. They only leave the fight when they really have to.
 
 ![Allies in combat](docs/esquives.webp)
