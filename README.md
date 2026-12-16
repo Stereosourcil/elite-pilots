@@ -38,8 +38,9 @@ Il faut d'abord le [Highfleet-Modloader de logdot](https://github.com/logdot/Hig
 - **hf_ally**, qui fait combattre les vaisseaux alliés à vos côtés. Sans lui il n'y a pas d'alliés en combat, donc rien à piloter ;
 - **hf_ai** est recommandé : tout le réglage a été fait avec lui. Elite Pilots marche sans, mais les ennemis reprennent alors l'IA du jeu de base.
 
-1. Télécharger `hf_elite_pilots.dll` dans la page [Releases](https://github.com/Stereosourcil/elite-pilots/releases) et le copier dans `<HighFleet>\Modloader\mods\`. Si vous aviez l'ancienne version (`hf_elite_pilot.dll`, sans s), retirez-la du dossier.
-2. Copier `config\elite_pilots.json` et `config\elite_pilots_artillery.png` dans `<HighFleet>\Modloader\config\`. Si le `.json` manque, le mod le crée tout seul au premier lancement.
+1. Télécharger le zip dans la page [Releases](https://github.com/Stereosourcil/elite-pilots/releases).
+2. L'extraire dans le dossier du jeu (`<HighFleet>`). Il suit l'arborescence du Modloader : le DLL va dans `Modloader\mods\`, la config et l'image dans `Modloader\config\`.
+3. Si vous aviez l'ancienne version (`hf_elite_pilot.dll`, sans s), retirez-la de `Modloader\mods\`.
 
 Tout est fait par rétro-ingénierie de l'exécutable : le mod ne marche **que sur la version Steam 1.163**. Pensez à sauvegarder votre dossier `Saves` avant d'essayer.
 
