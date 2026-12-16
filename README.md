@@ -31,7 +31,7 @@ Sur l'écran de préparation du combat, un bouton sous chaque carte de vaisseau 
 
 Il faut d'abord le [Highfleet-Modloader de logdot](https://github.com/logdot/Highfleet-Modloader) et le mod **hf_ai**. Elite Pilot refuse de démarrer sans hf_ai. Il fonctionne aussi à côté de hf_ally.
 
-1. Copier `hf_elite_pilot.dll` dans `<HighFleet>\Modloader\mods\`.
+1. Télécharger `hf_elite_pilot.dll` dans la page [Releases](https://github.com/Stereosourcil/elite-pilot/releases) (ou le compiler, voir plus bas) et le copier dans `<HighFleet>\Modloader\mods\`.
 2. Copier `config\elite_pilot.json` dans `<HighFleet>\Modloader\config\`. S'il manque, le mod le crée tout seul au premier lancement.
 
 Tout est fait par rétro-ingénierie de l'exécutable : le mod ne marche **que sur la version Steam 1.163**. Pensez à sauvegarder votre dossier `Saves` avant d'essayer.
@@ -63,3 +63,7 @@ Les scripts qui m'ont servi à régler le mod :
 ## Remerciements
 
 Merci à logdot pour le modloader et l'API de mods, sans lesquels rien de tout ça n'existerait.
+
+## Licence
+
+Le code est sous licence MIT (voir `LICENSE`) : vous pouvez le reprendre, le modifier et le redistribuer, tant que la mention de copyright reste.
