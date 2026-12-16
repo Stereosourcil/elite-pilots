@@ -18,7 +18,7 @@ Le comportement n'a pas été réglé au feeling. La plupart des règles viennen
 
 **Placement.** Il garde ses distances avec les autres alliés pour qu'une seule salve ne touche pas deux vaisseaux. Il évite de se retrouver entre deux ennemis, s'écarte des bords de l'arène, du sol et du plafond, et cherche les zones dégagées quand il est encerclé.
 
-**Moteurs.** Le sprint et le boost sont dosés selon la température : au-delà d'un certain seuil il lève le pied, pour éviter qu'un moteur se bloque au pire moment.
+**Moteurs.** Le sprint (aller au-delà de la vitesse de croisière) et le boost sont dosés selon la température : au-delà d'un certain seuil il lève le pied, pour éviter qu'un moteur se bloque au pire moment.
 
 **Tir.** Les canons tirent en rafales adaptées à la distance de la cible, pour ne pas vider le magasin de loin. Les 180 mm sont gardés pour les grosses cibles.
 
