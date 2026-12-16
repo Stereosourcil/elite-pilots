@@ -49,14 +49,6 @@ Tout se règle dans `elite_pilot.json`. Les valeurs par défaut sont celles que 
 
 Pour analyser vos propres combats, `debug_log` et `player_log` écrivent la trajectoire de chaque vaisseau, obus et missile dans le log du jeu. Le script `tools\rapport.py` en tire un résumé.
 
-## Dossier `tools`
-
-Les scripts qui m'ont servi à régler le mod :
-
-- `rapport.py` : le résumé d'un log de combat (dégâts, replis, obus et missiles reçus) ;
-- `shells.py`, `missiles.py` : l'analyse détaillée des obus et des missiles, allié par allié ;
-- `autotest.ps1`, `iterate.ps1` : enchaînent des combats de test automatiques (le vaisseau du joueur est piloté par l'IA) pour comparer deux versions sur des dizaines de batailles.
-
 ## Remerciements
 
 Merci à logdot pour le modloader et l'API de mods, sans lesquels rien de tout ça n'existerait.
