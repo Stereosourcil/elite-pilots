@@ -2,7 +2,7 @@
 
 Un mod pour **HighFleet** (version Steam 1.163) qui reprend le pilotage des vaisseaux alliés pendant les combats.
 
-À la base, les alliés de HighFleet volent comme l'IA ennemie : ils encaissent beaucoup, se collent les uns aux autres et finissent souvent par se replier ou par exploser. Elite Pilot essaie de les faire voler comme un joueur attentif. Ils esquivent les obus au bon moment, cassent en travers des missiles, gardent leurs distances et surveillent la chauffe de leurs moteurs. Ils ne quittent le combat que quand ça devient vraiment nécessaire.
+À la base, les alliés de HighFleet volent comme l'IA ennemie : ils encaissent beaucoup, se collent les uns aux autres et finissent souvent par exploser. Elite Pilot essaie de les faire voler comme un joueur attentif. Ils esquivent les obus au bon moment, cassent en travers des missiles, gardent leurs distances et surveillent la chauffe de leurs moteurs. Ils ne quittent le combat que quand ça devient vraiment nécessaire.
 
 ![Des alliés en combat](docs/esquives.webp)
 
