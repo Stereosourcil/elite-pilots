@@ -16,7 +16,7 @@ Le comportement n'a pas été réglé au feeling. La plupart des règles viennen
 
 **Moteurs.** Le sprint et le boost sont dosés selon la température : au-delà d'un certain seuil il lève le pied, pour éviter qu'un moteur se bloque au pire moment.
 
-**Tir.** Les canons tirent en rafales adaptées à la distance de la cible, pour ne pas vider le magasin de loin. Les AK-100 et les 130 mm tirent tous ensemble. Les 180 mm sont gardés pour les grosses cibles.
+**Tir.** Les canons tirent en rafales adaptées à la distance de la cible, pour ne pas vider le magasin de loin. Les 180 mm sont gardés pour les grosses cibles.
 
 **Repli.** Sous un feu trop nourri, l'allié recule quelques secondes puis revient. Il ne quitte le combat que s'il est trop abîmé (moins de 70 % de ses pièces), s'il brûle sans extincteur, ou s'il n'a plus de caisse de munitions.
 
