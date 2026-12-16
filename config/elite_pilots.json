@@ -48,6 +48,8 @@
   "sprint": true,
   "missile_wide_turns": true,
   "ally_flares": true,
+  "flare_volley": 8,
+  "flare_dodge_speed": 100.0,
   "reload_keep_away": true,
   "hold_fire_friends": true,
   "missile_armor_min": 10,

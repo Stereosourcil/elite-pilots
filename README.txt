@@ -1,4 +1,4 @@
-Elite Pilots (hf_elite_pilots) 1.29.0 - comportements des alliés IA pour HighFleet (Steam 1.163)
+Elite Pilots (hf_elite_pilots) 1.30.0 - comportements des alliés IA pour HighFleet (Steam 1.163)
 ==========================================================================
 
 Nécessite hf_ally (sans lui il n'y a pas d'alliés en combat) ; ne touche pas
@@ -486,6 +486,12 @@ behavior.json :
                           Avec des flares de hf_ai dans les 2 s avant l'arrivée,
                           5,6 % des missiles touchaient, 11,4 % sans. Garde le
                           correctif enable_flare_crash_fix de qol actif.
+  flare_volley (défaut 8, 1.30.0) : flares par missile dans une salve (voir 1.30.0).
+                          0 = jamais de flares, lanceurs bloqués tant qu'un
+                          missile est verrouillé.
+  flare_dodge_speed (défaut 100, 1.30.0) : vitesse en travers de la ligne du
+                          missile (u/s) à partir de laquelle l'allié l'esquive
+                          sans flares.
   reload_keep_away (défaut true, 1.5) : RELOAD. Après une pause de 6 s ou plus,
                           un ennemi tire une grosse rafale (16 obus en médiane,
                           6 après une courte pause) : il a rempli son chargeur.
@@ -2484,3 +2490,34 @@ Résultat 1.26.2 (log 15/12 17:11, 30 combats, même comportement que 1.26.1) : 
     reste là, il n'est plus lu.
   - Outils (rapport.py, deep.py, missiles.py, autotest.ps1, iterate.ps1) et simulateur : lisent les
     trois noms (hf_behavior, hf_elite_pilot, hf_elite_pilots). Aucun changement de comportement.
+
+1.30.0 (16/12) - pas de demi-tour trop tard contre un missile, flares en salves
+  - Log 22:04, combat 2 (22:06:58) : A1 glissait à 145 u/s en travers du missile. À 2,97 s,
+    MBEAM a choisi l'autre côté (« behind its aim ») : l'allié a freiné 185 -> 63 u/s et a été
+    touché presque à l'arrêt (32 u/s), 100 -> 69 %, puis il est parti. Les flares n'y étaient
+    pour rien : le missile était déjà pointé sur lui (« straight pass 12 »).
+  - MBEAM : un nouveau côté qui inverse la glissade n'est pris que si le demi-tour finit avant
+    le missile, soit 2 x vitesse / 110 + 0,5 s (s'arrêter puis repartir aussi vite dans l'autre
+    sens). Sinon l'allié garde sa glissade, sauf si un bord la bloque. Log : MBEAM ... (too late
+    to turn).
+  - Flares en salves (« garder les flares pour les suivants », « smartfire les flares »). Avant :
+    dès 5 s sous deux missiles, à la cadence des lanceurs (A1 en a vidé 28 sur 100 en 1 s sur un
+    missile qu'il esquivait déjà). Maintenant, chaque missile verrouillé à moins de 4 s est
+    esquivable si l'allié traverse sa ligne à flare_dodge_speed (100 u/s) ou plus et qu'il arrive
+    au moins 1 s après le précédent. Le premier qui ne l'est pas déclenche une salve :
+    flare_volley (8) flares par missile arrivant dans la seconde qui suit (40 au plus), tirée
+    jusqu'à 1,5 s de l'impact, puis plus rien pour ces missiles. Hors salve, tant qu'un missile
+    est verrouillé, tous les lanceurs sont bloqués, y compris les flares de hf_ai (données
+    seulement, comme en 1.17.1). Les flares sont ainsi gardées pour les missiles qui en ont
+    besoin. Log : FLAREVOLLEY (missile, vitesse en travers, missiles avec lui, esquivables
+    avant, flares voulues).
+  - La règle 1.16.2 (un missile + deux canons qui visent = flares) n'existe plus : un missile
+    qu'on traverse à 100 u/s est esquivé sans flares, canons ou pas.
+  - Ligne de mire (LINEFIRE, correction combat 2 +33,5 s : « il aurait dû savoir qu'il était sur
+    la ligne de mire »). A2 était à 215 u de la ligne d'une longue rafale tirée sur toi, 360 u
+    derrière toi, et les obus ratés arrivaient sur lui. Un canon dont la cible est un vaisseau ami
+    placé devant l'allié (au moins 100 u plus près du canon), et dont la ligne de visée passe
+    près de l'allié, compte maintenant comme un canon qui le vise : son tir est prévu et esquivé
+    comme d'habitude, sans côté imposé. Avant, ce tir n'était prévu que si la ligne passait à
+    moins de 160 u. Log : tag LINEFIRE n.
+  - Nouveaux réglages flare_volley et flare_dodge_speed (ajoutés à ta config).

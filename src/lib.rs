@@ -246,6 +246,13 @@ const MBEAM_DOWN_MAX: f32 = 0.5;
 /// course): a new missile within this long (s) of the last MBEAM tick belongs to the same salvo and keeps its beam
 /// direction (the side of the new missile's beam nearer to it).
 const MBEAM_SALVO_GAP: f64 = 0.5;
+/// v1.30.0 (Stereosourcil, 22:04 log combat 2, 22:06:58: A1 slid +145 u/s across the missile, MBEAM chose "behind its aim" 2.97 s
+/// out, the ship braked 185 -> 63 u/s and was hit at 32 u/s, 100 -> 69 %): a fresh side that reverses the slide is only
+/// taken when the turnaround can end before the missile, 2 x |slide| / MBEAM_TURN_DECEL + MBEAM_TURN_MARGIN seconds
+/// (stop, then the same speed the other way; that ship braked ~117 u/s per second); else the slide is kept, unless an
+/// edge blocks it (why "too late to turn").
+const MBEAM_TURN_DECEL: f32 = 110.0;
+const MBEAM_TURN_MARGIN: f32 = 0.5;
 /// v1.17.0, STRIKE (Stereosourcil, 10:14 log +95.0 s and +63.2 s: "l'ennemi vient de tirer et il est exposé, c'est le moment
 /// de frapper"; both times he flew straight onto the nearest enemy, 640-700 u off, right after it fired): the nearest
 /// enemy within STRIKE_RANGE with half of its guns or more STRIKE_START_SECONDS or more from a round (v1.17.2; was:
@@ -800,7 +807,12 @@ struct Config {
     /// the motion when it already crosses the missile's path (MKEEP) or turn at most 45 degrees (MBEND).
     missile_wide_turns: bool,
     /// v1.5: in that wide turn, the ship drops its own flares (the game's release routine, as hf_ai does).
+    /// v1.30.0: as volleys, only for the missiles it cannot dodge (see FLARE_VOLLEY_SECONDS).
     ally_flares: bool,
+    /// v1.30.0: flares per missile in a volley (0 = never, every launcher held while a missile is locked).
+    flare_volley: u32,
+    /// v1.30.0: a missile is dodged without flares when the ship crosses its line at this speed or more (u/s).
+    flare_dodge_speed: f32,
     /// v1.5: never closer than 850 units to an enemy with magazines, pushed harder once they are 70 % full.
     reload_keep_away: bool,
     /// v1.5: an ally holds its guns while the player or another ally is in its line of fire.
@@ -930,6 +942,8 @@ impl Default for Config {
             sprint: true,
             missile_wide_turns: true,
             ally_flares: true,
+            flare_volley: 8,
+            flare_dodge_speed: 100.0,
             reload_keep_away: true,
             hold_fire_friends: true,
             missile_armor_min: 10,
@@ -1798,6 +1812,12 @@ const ORBIT_BOOST_SPEED: f32 = 100.0;
 const ORBIT_BOOST_MISSILE_GAP: f32 = 3.0;
 /// v1.1 (anticipate.rs): a gun aiming at another ship counts when its aim line passes this close to this one.
 const ANTICIPATE_ACROSS: f32 = 160.0;
+/// v1.30.0, LINEFIRE (Stereosourcil, 22:04 log combat 2 +33.5 s: "d'accord il n'était pas la cible. Mais il aurait dû savoir
+/// qu'il était sur la ligne de mire"; A2 sat 215 u off the line of a long volley at the player, 360 u behind him, and the
+/// shells that missed came to it): a gun whose target is a friendly ship this far or more in front of us on its aim line
+/// (and whose aim line passes within the dodge tolerance, as for any aim) is answered like a gun aimed at us: its shot
+/// is planned and dodged the usual way (anticipate.rs), not only when the line passes within ANTICIPATE_ACROSS.
+const LINE_FIRE_MARGIN: f32 = 100.0;
 /// v1.1: share of the course given to the push across the line of fire (the rest: the ship's other pushes), and the
 /// least strength of that course.
 const ANTICIPATE_SHARE: f32 = 0.8;
@@ -1854,14 +1874,35 @@ const MDASH_GUN_COS: f32 = 0.5;
 const MWIDE_FLIP_SECONDS: f64 = 1.0;
 const MWIDE_GAP_SECONDS: f64 = 1.0;
 /// v1.5: flares in the wide turn while the soonest missile is this close (seconds).
+/// v1.30.0: no longer used (the flare volleys replace it, see FLARE_VOLLEY_SECONDS).
+#[allow(dead_code)]
 const MWIDE_FLARE_SECONDS: f32 = 2.0;
 /// v1.16.2: flares from this far out (s) under two missiles, or one missile with FLARE_EARLY_AIMED guns aimed at us.
 /// v1.16.4: 5 s (was 3; 01:33 log combat 6 +65.8 s, Stereosourcil: flares from 2.9 s on were "déjà trop près").
+/// v1.30.0: no longer used (see FLARE_VOLLEY_SECONDS).
+#[allow(dead_code)]
 const FLARE_EARLY_SECONDS: f32 = 5.0;
 /// v1.16.4: no flare once the soonest missile is closer than this (s): a decoy dropped beside the ship pulls the
 /// missile into it (01:33 log: A2 dropped 18 flares down to 1.0 s, the missile swung to them and hit, 90 -> 68 %).
 const FLARE_LATE_SECONDS: f32 = 1.5;
+#[allow(dead_code)]
 const FLARE_EARLY_AIMED: u32 = 2;
+/// v1.30.0, flare volleys (Stereosourcil, 22:04 log combat 2: "il ne faudrait pas les activer instantanément. Si il est
+/// possible d'esquiver le 1er missile (et les quelques suivants), il faudrait garder les flares pour les suivants",
+/// and "smartfire les flares"; A1 burnt 28 of its 100 flares in 1 s on a missile it was already dodging at 145 u/s,
+/// the release fired at the launchers' own rate from 5 s out). Each locked missile coming within FLARE_VOLLEY_SECONDS
+/// is dodgeable when the ship crosses its line at flare_dodge_speed or more and it arrives FLARE_DODGE_GAP or more
+/// after the one before (time to dodge again). The first one that is not starts one volley: flare_volley flares per
+/// missile arriving within FLARE_DODGE_GAP of it, fired from then down to FLARE_LATE_SECONDS, then nothing more
+/// for those missiles. Outside a volley, while a missile is locked on the ship, every launcher is held (this mod's
+/// and hf_ai's ai_flares, data only as in 1.17.1), so the flares are kept for the missiles that need them.
+const FLARE_VOLLEY_SECONDS: f32 = 4.0;
+const FLARE_DODGE_GAP: f32 = 1.0;
+const FLARE_VOLLEY_MAX: u32 = 40;
+static FLARE_VOLLEY: AtomicU32 = AtomicU32::new(8);
+static FLARE_DODGE_SPEED: AtomicU32 = AtomicU32::new(0x42c8_0000); // 100.0
+/// v1.30.0: per ship, (end of the volley's missiles on the game clock, flares fired, flares wanted).
+static FLARE_VOLLEYS: Mutex<Option<HashMap<usize, (f64, u32, u32)>>> = Mutex::new(None);
 /// v1.16.3 (Stereosourcil, 01:08 log combat 4: A2 fell from 164 to 87 u/s turning 5 times in 1.3 s just as 22 shells and 3
 /// missiles came, then hit engines locked it at 30-80 u/s for 9 s under 3 guns: "il doit pas attendre d'être touché
 /// avant de prendre de la vitesse"): a sprint as soon as a missile is locked within THREAT_SPRINT_MISSILE_SECONDS or
@@ -2506,6 +2547,8 @@ unsafe fn artillery_steer(creature: usize) {
     let mut pre_shots: Vec<anticipate::Shot> = Vec::new();
     // v1.14.2: guns aiming at the ship, within CLOSE_GUN_DISTANCE, firing within CLOSE_GUN_SECONDS (x, y, distance)
     let mut close_guns: Vec<(f32, f32, f32)> = Vec::new();
+    // v1.30.0, LINEFIRE (see LINE_FIRE_MARGIN): guns aiming at a friendly ship with this one behind it on the line
+    let mut line_fire = 0u32;
     let (pf_vx, pf_vy) = ship_velocity(creature, read::<f64>(CLOCK), sx, sy);
     let keep_away = fload(&KEEP_AWAY);
     let own_reach = read::<f32>(creature + OFF_REACH_0).max(read::<f32>(creature + OFF_REACH_1));
@@ -2644,11 +2687,22 @@ unsafe fn artillery_steer(creature: usize) {
                             close_guns.push((ox, oy, d));
                         }
                         let flight = along / fload(&SHELL_SPEED).max(300.0);
+                        // v1.30.0, LINEFIRE: its target is a friendly ship between it and us
+                        let behind_friend = {
+                            let t = read::<usize>(other + OFF_TARGET);
+                            t != creature && plausible(t) && live_ship(t) && read::<f32>(t + OFF_SIDE) > 0.0 && {
+                                let at = (read::<f32>(t + OFF_POS_X) - ox) * ux + (read::<f32>(t + OFF_POS_Y) - oy) * uy;
+                                at.is_finite() && at > 0.0 && at + LINE_FIRE_MARGIN < along
+                            }
+                        };
+                        if behind_friend {
+                            line_fire += 1;
+                        }
                         // v1.1: its own target, or its aim line close by
                         if anticipate::enabled()
                             && shot_in.is_finite()
                             && shot_in <= anticipate::LEAD
-                            && (read::<usize>(other + OFF_TARGET) == creature || across.abs() < ANTICIPATE_ACROSS)
+                            && (read::<usize>(other + OFF_TARGET) == creature || across.abs() < ANTICIPATE_ACROSS || behind_friend)
                             && shots.len() < 16
                         {
                             shots.push(anticipate::Shot { gun: other, ux, uy, tau: shot_in, flight, along });
@@ -2657,7 +2711,7 @@ unsafe fn artillery_steer(creature: usize) {
                             && shot_in.is_finite()
                             && shot_in > anticipate::LEAD
                             && shot_in <= anticipate::PRE_HORIZON
-                            && (read::<usize>(other + OFF_TARGET) == creature || across.abs() < ANTICIPATE_ACROSS)
+                            && (read::<usize>(other + OFF_TARGET) == creature || across.abs() < ANTICIPATE_ACROSS || behind_friend)
                             && pre_shots.len() < 16
                         {
                             pre_shots.push(anticipate::Shot { gun: other, ux, uy, tau: shot_in, flight, along });
@@ -4404,20 +4458,71 @@ unsafe fn artillery_steer(creature: usize) {
     // ai_flares, allies true, bursts at 400 u, about 1.7 s, and its flares took 30 -> 12 there while this mod dropped
     // 3): inside FLARE_LATE_SECONDS of a locked missile no launcher of the ship fires, this mod's or hf_ai's call.
     let mut flare_hold = false;
-    if flares::enabled() && missiles_on_us > 0 && soonest_missile < FLARE_LATE_SECONDS {
-        flare_hold = flares::hold(creature) > 0;
-    }
-    // v1.16.2 (Stereosourcil, correction 01:08 log +12.3 s: "on prend pas de risque, flare + prise de vitesse"): flares from
-    // FLARE_EARLY_SECONDS before the soonest missile with two missiles or more, or one with FLARE_EARLY_AIMED guns on
-    // the ship. flares::release fires only at the launcher's own rate, so the wide-turn call below adds nothing more.
-    if flares::enabled()
-        && soonest_missile < FLARE_EARLY_SECONDS
-        && soonest_missile >= FLARE_LATE_SECONDS
-        && (missiles_on_us >= 2 || (missiles_on_us >= 1 && aimed_at >= FLARE_EARLY_AIMED))
-    {
-        let (tried, fired, left) = flares::release(creature);
-        if tried > 0 || fired > 0 {
-            flare_note = Some((fired, left));
+    // v1.30.0, flare volleys (see FLARE_VOLLEY_SECONDS): replace 1.16.2's flares from 5 s out under two missiles and
+    // 1.5's flares in the wide turn. 1.17.1's late hold stays (no volley fires inside FLARE_LATE_SECONDS).
+    if flares::enabled() && missiles_tracking > 0 {
+        let now_f = read::<f64>(CLOCK);
+        let dodge_speed = fload(&FLARE_DODGE_SPEED);
+        let mut order: Vec<(f32, f32, f32)> = chasing.iter().map(|c| (c.0, c.3, c.4)).collect();
+        order.sort_by(|a, b| a.0.partial_cmp(&b.0).unwrap_or(std::cmp::Ordering::Equal));
+        let mut prev_t = f32::NEG_INFINITY;
+        // the first missile that cannot be dodged: (seconds, speed across its line), the missiles arriving with it,
+        // the dodgeable ones before it
+        let mut need: Option<(f32, f32)> = None;
+        let (mut group, mut dodged) = (0u32, 0u32);
+        for &(t, x, y) in &order {
+            let (dx_, dy_) = (sx - x, sy - y);
+            let d = dx_.hypot(dy_);
+            let across = if d > 1.0 && m_vx.is_finite() && m_vy.is_finite() { ((m_vx * dy_ - m_vy * dx_) / d).abs() } else { 0.0 };
+            let dodgeable = across >= dodge_speed && t - prev_t >= FLARE_DODGE_GAP;
+            prev_t = t;
+            match need {
+                None if dodgeable => dodged += 1,
+                None => {
+                    need = Some((t, across));
+                    group = 1;
+                }
+                Some((n, _)) if t - n < FLARE_DODGE_GAP => group += 1,
+                _ => {}
+            }
+        }
+        let per = FLARE_VOLLEY.load(Ordering::Relaxed);
+        let mut firing = false;
+        if let Ok(mut g) = FLARE_VOLLEYS.try_lock() {
+            let m = g.get_or_insert_with(HashMap::new);
+            if m.len() > 64 {
+                m.retain(|_, v| now_f - v.0 < 30.0);
+            }
+            let mut volley = m.get(&creature).copied();
+            let going = volley.is_some_and(|v| v.1 < v.2 && now_f < v.0);
+            if !going {
+                if let Some((n, across)) = need {
+                    let covered = volley.is_some_and(|v| now_f + (n as f64) <= v.0);
+                    if n < FLARE_VOLLEY_SECONDS && n >= FLARE_LATE_SECONDS && !covered && per > 0 {
+                        let want = (per * group).min(FLARE_VOLLEY_MAX);
+                        volley = Some((now_f + (n + FLARE_DODGE_GAP) as f64, 0, want));
+                        if DEBUG_LOG.load(Ordering::Relaxed) {
+                            log::info!(
+                                "hf_elite_pilots: FLAREVOLLEY {creature:#x} t {now_f:.2} | missile in {n:.2} s, crossed at {across:.0} u/s | {group} missile(s) with it, {dodged} dodgeable before | {want} flares"
+                            );
+                        }
+                    }
+                }
+            }
+            if let Some(mut v) = volley {
+                if v.1 < v.2 && now_f < v.0 && soonest_missile >= FLARE_LATE_SECONDS {
+                    let (tried, fired, left) = flares::release(creature);
+                    v.1 += fired;
+                    firing = true;
+                    if tried > 0 || fired > 0 {
+                        flare_note = Some((fired, left));
+                    }
+                }
+                m.insert(creature, v);
+            }
+        }
+        if !firing {
+            flare_hold = flares::hold(creature) > 0;
         }
     }
     let mut break_flat = false;
@@ -4659,13 +4764,7 @@ unsafe fn artillery_steer(creature: usize) {
                         m.insert(creature, (since, last_two, wx, wy, changed));
                     }
                 }
-                // v1.5 (FLARES): its own flares while the soonest missile is close
-                if wide.is_some() && soonest_missile < MWIDE_FLARE_SECONDS && soonest_missile >= FLARE_LATE_SECONDS && flares::enabled() {
-                    let (tried, fired, left) = flares::release(creature);
-                    if fired > 0 || (tried > 0 && flare_note.is_none()) {
-                        flare_note = Some((fired, left));
-                    }
-                }
+                // v1.5 (FLARES): its own flares here; v1.30.0: the flare volleys do it (see FLARE_VOLLEY_SECONDS)
             } else if soonest_missile < MKEEP_SECONDS {
                 if let Some((_, mx_, my_, mvx_, mvy_, _)) = msoon {
                     let ms = mvx_.hypot(mvy_);
@@ -5291,6 +5390,17 @@ unsafe fn artillery_steer(creature: usize) {
                         side = -side;
                         why = Some("edge");
                     }
+                    // v1.30.0: no turnaround that ends after the missile (see MBEAM_TURN_DECEL)
+                    let slide_side = if slide >= 0.0 { 1.0 } else { -1.0 };
+                    if !locked
+                        && why.is_some()
+                        && side != slide_side
+                        && mt < 2.0 * slide.abs() / MBEAM_TURN_DECEL + MBEAM_TURN_MARGIN
+                        && !anti_bad(perp(slide_side).0, perp(slide_side).1)
+                    {
+                        side = slide_side;
+                        why = Some("too late to turn");
+                    }
                     let (bx_, by_) = perp(side);
                     m.insert(creature, (body, side, now_b, bx_, by_));
                 } else if !locked && blocked(side) && !blocked(-side) {
@@ -5804,6 +5914,7 @@ unsafe fn artillery_steer(creature: usize) {
                     (mbeam, "MBEAM"),
                     (strike_on, "STRIKE"),
                     (isolated_on, "ISOLATED"),
+                    (line_fire > 0, "LINEFIRE"),
                     (under_target.is_some() && !over_active, "UNDER"),
                     (over_active, "OVER"),
                     (heavy_close, "HEAVY"),
@@ -5889,6 +6000,7 @@ unsafe fn artillery_steer(creature: usize) {
                         + (if threat_turn { " THREATTURN" } else { "" })
                         + (if strike_on { " STRIKE" } else { "" })
                         + (if isolated_on { " ISOLATED" } else { "" })
+                        + &(if line_fire > 0 { format!(" LINEFIRE {line_fire}") } else { String::new() })
                         + (if flare_hold { " FLAREHOLD" } else { "" })
                         + (if missile_middle { " MCENTER" } else { "" })
                         + &(anti.as_ref().map_or(String::new(), |a| {
@@ -6209,6 +6321,8 @@ unsafe extern "C" fn init() -> bool {
     fastthrust::configure(config.fast_thrust);
     MISSILE_FLIGHT_RULES.store(config.missile_wide_turns, Ordering::Relaxed);
     flares::configure(config.ally_flares);
+    FLARE_VOLLEY.store(config.flare_volley.min(FLARE_VOLLEY_MAX), Ordering::Relaxed);
+    FLARE_DODGE_SPEED.store(clamp(config.flare_dodge_speed, 0.0, 1000.0, 100.0).to_bits(), Ordering::Relaxed);
     RELOAD_RULE.store(config.reload_keep_away, Ordering::Relaxed);
     firecontrol::configure_hold(config.hold_fire_friends);
     missiles::configure(config.missile_armor_min.min(1000), clamp(config.missile_max_speed_x, 0.0, 2000.0, 100.0));
@@ -6281,7 +6395,7 @@ unsafe extern "C" fn init() -> bool {
     }
     // v1.5: missile flight rules, own flares, reload keep-away, friendly hold-fire (no hook of their own)
     match flares::check() {
-        Ok(()) if config.ally_flares => log::info!("hf_elite_pilots: allied flares on (under two locked missiles or more, in the wide turn)"),
+        Ok(()) if config.ally_flares => log::info!("hf_elite_pilots: allied flares on (volleys of {} per missile it cannot dodge, dodged from {:.0} u/s across)", config.flare_volley.min(FLARE_VOLLEY_MAX), fload(&FLARE_DODGE_SPEED)),
         Ok(()) => {}
         Err(error) => log::warn!("hf_elite_pilots: allied flares off: {error}"),
     }
