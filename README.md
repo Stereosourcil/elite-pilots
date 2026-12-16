@@ -2,7 +2,7 @@
 
 Un mod pour **HighFleet** (version Steam 1.163) qui reprend le pilotage des vaisseaux alliés pendant les combats.
 
-À la base, les alliés de HighFleet volent comme l'IA ennemie : ils encaissent beaucoup, se collent les uns aux autres et finissent souvent par se replier ou par exploser. Elite Pilot essaie de les faire voler comme un joueur attentif. Ils esquivent les obus au bon moment, cassent en travers des missiles, gardent leurs distances et surveillent la chauffe de leurs moteurs. Ils ne se replient que quand ça devient vraiment nécessaire.
+À la base, les alliés de HighFleet volent comme l'IA ennemie : ils encaissent beaucoup, se collent les uns aux autres et finissent souvent par se replier ou par exploser. Elite Pilot essaie de les faire voler comme un joueur attentif. Ils esquivent les obus au bon moment, cassent en travers des missiles, gardent leurs distances et surveillent la chauffe de leurs moteurs. Ils ne quittent le combat que quand ça devient vraiment nécessaire.
 
 Le comportement n'a pas été réglé au feeling. La plupart des règles viennent de mes propres parties : je comparais ma façon de piloter à celle des alliés à partir des logs du jeu, puis je corrigeais là où ils faisaient moins bien. Le fichier `README.txt` garde l'historique complet de chaque version, avec les chiffres qui ont motivé chaque changement.
 
@@ -18,7 +18,7 @@ Le comportement n'a pas été réglé au feeling. La plupart des règles viennen
 
 **Tir.** Les canons tirent en rafales adaptées à la distance de la cible, pour ne pas vider le magasin de loin. Les AK-100 et les 130 mm tirent tous ensemble, comme un clic gauche du joueur. Les 180 mm sont gardés pour les grosses cibles.
 
-**Repli.** Un allié se replie quand il est trop abîmé, sous trop de pression, ou quand il n'a plus de caisse de munitions, puisque sans elle il ne peut plus tirer.
+**Repli.** Sous un feu trop nourri, l'allié recule quelques secondes puis revient. Il ne quitte le combat que s'il est trop abîmé (moins de 70 % de ses pièces), s'il brûle sans extincteur, ou s'il n'a plus de caisse de munitions.
 
 ## Profils
 
