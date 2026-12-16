@@ -38,7 +38,7 @@ Il faut d'abord le [Highfleet-Modloader de logdot](https://github.com/logdot/Hig
 - **hf_ally**, qui fait combattre les vaisseaux alliés à vos côtés. Sans lui il n'y a pas d'alliés en combat, donc rien à piloter ;
 - **hf_ai**. Elite Pilot refuse de démarrer sans lui.
 
-1. Télécharger `hf_elite_pilot.dll` dans la page [Releases](https://github.com/Stereosourcil/elite-pilot/releases) (ou le compiler, voir plus bas) et le copier dans `<HighFleet>\Modloader\mods\`.
+1. Télécharger `hf_elite_pilot.dll` dans la page [Releases](https://github.com/Stereosourcil/elite-pilot/releases) et le copier dans `<HighFleet>\Modloader\mods\`.
 2. Copier `config\elite_pilot.json` dans `<HighFleet>\Modloader\config\`. S'il manque, le mod le crée tout seul au premier lancement.
 
 Tout est fait par rétro-ingénierie de l'exécutable : le mod ne marche **que sur la version Steam 1.163**. Pensez à sauvegarder votre dossier `Saves` avant d'essayer.
@@ -48,16 +48,6 @@ Tout est fait par rétro-ingénierie de l'exécutable : le mod ne marche **que s
 Tout se règle dans `elite_pilot.json`. Les valeurs par défaut sont celles que j'utilise. Chaque réglage est expliqué dans `README.txt`, à la version où il est apparu. Quelques réglages expérimentaux sont coupés par défaut (ceux qui commencent par `shot_`) : ce sont des essais qui n'ont pas encore montré de gain.
 
 Pour analyser vos propres combats, `debug_log` et `player_log` écrivent la trajectoire de chaque vaisseau, obus et missile dans le log du jeu. Le script `tools\rapport.py` en tire un résumé.
-
-## Compiler
-
-Il faut Rust (toolchain MSVC) sous Windows :
-
-```
-cargo build --release
-```
-
-La DLL se trouve ensuite dans `target\release\hf_elite_pilot.dll`.
 
 ## Dossier `tools`
 
