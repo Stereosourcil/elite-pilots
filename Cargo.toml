@@ -1,0 +1,27 @@
+[package]
+name = "hf-elite-pilot"
+version = "1.28.3"
+edition = "2021"
+description = "Elite Pilot: allied AI behaviour profiles for HighFleet 1.163 (Standard / Artillerie). Requires hf_ai."
+
+[lib]
+name = "hf_elite_pilot"
+crate-type = ["cdylib"]
+
+[dependencies]
+highfleet-mod-api = { git = "https://github.com/logdot/Highfleet-Modloader.git", tag = "v4.0.0" }
+log = "0.4.28"
+patchy = { package = "patchy-rs", git = "https://github.com/logdot/patchy-rs.git", tag = "v0.1.0" }
+serde = { version = "1.0.221", features = ["derive"] }
+serde_json = "1.0.144"
+windows-sys = { version = "0.61", features = [
+    "Win32_Foundation",
+    "Win32_System_Diagnostics_ToolHelp",
+    "Win32_System_LibraryLoader",
+    "Win32_System_Memory",
+    "Win32_System_Threading",
+    "Win32_UI_WindowsAndMessaging",
+] }
+
+[profile.release]
+panic = "unwind"
