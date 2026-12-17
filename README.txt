@@ -1,4 +1,4 @@
-Elite Pilots (hf_elite_pilots) 1.30.1 - comportements des alliés IA pour HighFleet (Steam 1.163)
+Elite Pilots (hf_elite_pilots) 1.31.1 - comportements des alliés IA pour HighFleet (Steam 1.163)
 ==========================================================================
 
 Nécessite hf_ally (sans lui il n'y a pas d'alliés en combat) ; ne touche pas
@@ -492,6 +492,14 @@ behavior.json :
   flare_dodge_speed (défaut 100, 1.30.0) : vitesse en travers de la ligne du
                           missile (u/s) à partir de laquelle l'allié l'esquive
                           sans flares.
+  aim_learning (défaut true, 1.31.0) : AIMFIX. L'allié corrige sa visée d'après
+                          l'endroit où ses derniers obus sont passés (voir 1.31.0).
+  aim_learning_max (défaut 0,8, 1.31.0) : part maximale de l'erreur moyenne
+                          corrigée (0 à 1).
+  dump_on_hit_range (défaut 1000, 1.31.0) : DUMP. Dès qu'un obus touche une cible à
+                          moins de cette distance (u), les AK-100 / D-80 vident leur
+                          chargeur à la cadence normale. 0 = jamais. Demande
+                          aim_learning true (c'est lui qui voit les touches).
   reload_keep_away (défaut true, 1.5) : RELOAD. Après une pause de 6 s ou plus,
                           un ennemi tire une grosse rafale (16 obus en médiane,
                           6 après une courte pause) : il a rempli son chargeur.
@@ -2536,3 +2544,42 @@ Résultat 1.26.2 (log 15/12 17:11, 30 combats, même comportement que 1.26.1) : 
   - La cible est gardée au moins 2 s, puis tant que son chemin ne dépasse pas le meilleur de
     plus de 0,5. L'approche s'arrête toujours à 900 u (le STRIKE peut alors partir).
   - Log : ISOLATED allié -> ennemi | path exposure | candidats (exposition, distance).
+
+1.31.0 (17/12) - Visée corrigée entre les tirs, chargeur vidé une fois au but
+  - Demande : « plus l'allié tire, plus il est précis. Comme un humain qui ajuste sa visée
+    entre chaque tir », et « à courte/moyenne portée, l'allié fait quelques tirs pour ajuster
+    sa visée, et s'il fait mouche, il vide son chargeur ».
+  - Le jeu (AiWeaponController 0x14007a8d0) vise avec une avance : vitesse de la cible mélangée
+    à celle d'il y a ~1,25 s. Il n'apprend rien des obus ratés. Le smartfire ne réglait que le
+    rythme.
+  - AIMFIX (aimfix.rs) : chaque obus d'un allié IA est suivi par rapport à la cible de son
+    vaisseau. Au plus près, on note de combien il passe à côté, en travers de la ligne de tir
+    (ou, s'il disparaît en arrivant sur la cible, où il allait : une touche). Le point visé
+    suivant est décalé à l'opposé de l'erreur moyenne (les derniers obus comptent plus, 6
+    gardés) : rien avant le 1er obus observé, puis 50 %, 60 %, 70 %, et 80 % dès le 4e
+    (aim_learning_max). Jamais plus de 150 u. La série repart à zéro au changement de cible ou
+    après 3 s sans obus observé ; si la cible a tourné de plus de 60° depuis le dernier obus,
+    la correction est divisée par deux.
+  - Accroche à 0x14007b8ad (après le calcul du point visé, octets vérifiés) : seuls les alliés
+    IA sont décalés, ennemis et joueur jamais. Ni hf_ai ni hf_ally n'y touchent.
+  - DUMP (firecontrol.rs) : dès qu'un obus touche la cible à moins de 1000 u
+    (dump_on_hit_range), les AK-100 / D-80 de l'allié tirent à la cadence normale (plus de
+    pause de visée ni d'attente de salve) jusqu'à vider leur chargeur, changer de cible ou
+    sortir de portée. Au-delà, le smartfire habituel (rafales courtes) sert aux tirs de réglage.
+  - Log (debug_log) : AIMFIX allié -> cible | n° d'obus, écart, correction suivante ; DUMP
+    start / DUMP end (cible changée, hors de portée, chargeurs vides).
+
+1.31.1 (17/12) - MBEAM : côté testé ennemi par ennemi, virage au lieu du demi-tour
+  - Correction de Stereosourcil, log 17:35 combat 3 +8,7 s (A2) : « il aurait dû continuer son
+    sens de glissade en faisant un virage, pas un demi-tour serré », « il se dirige proche d'un
+    ennemi ». Deux missiles à ~3 s, A2 montait à droite à 134 u/s presque droit sur eux
+    (glissade -2 u/s). Le côté haut-gauche a été écarté parce qu'il pointait vers le centre
+    des 3 ennemis (un espace vide entre eux) ; le côté bas-droit filait sur un ennemi à 458 u.
+    Cap pris pile en travers : 133 -> 80 u/s en 0,8 s.
+  - Côté écarté désormais si la trajectoire de ce côté (vitesse actuelle + 110 u/s² en travers,
+    tous les 0,25 s sur 2,5 s) passe à moins de 400 u d'un ennemi et plus près qu'aujourd'hui
+    (de 50 u). Le test du centre du groupe est supprimé. Log : raison « enemy close » (était
+    « enemy group »).
+  - À 100 u/s ou plus, le cap MBEAM reste à 60° au plus de la vitesse, tourné vers le côté
+    choisi (jamais à moins de 30° du missile) : recalculé à chaque tick, il fait un virage qui
+    garde la vitesse. Dernière seconde inchangée (penché vers le missile).

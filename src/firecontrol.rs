@@ -80,6 +80,77 @@ pub fn configure_volley(on: bool, molot: bool) {
     VOLLEY.store(on, Ordering::Relaxed);
     MOLOT_VOLLEY.store(molot, Ordering::Relaxed);
 }
+/// v1.31.0 (Stereosourcil, 17/12: "à courte/moyenne portée, l'allié fait quelques tirs pour ajuster sa visée, et s'il
+/// fait mouche, il vide son chargeur"): once a shell of the ship hit its target (aimfix.rs) less than DUMP_HIT_SECONDS
+/// ago and the target is within `dump_on_hit_range`, its AK-100 / D-80 guns fire at the stock rate (no burst pause, no
+/// volley wait) until their magazines are empty, the target changes or moves out of range. 0 = off.
+static DUMP_RANGE: AtomicU32 = AtomicU32::new(0x447a_0000); // 1000.0
+const DUMP_HIT_SECONDS: f64 = 1.0;
+/// Per ship: the target it is emptying its magazines on, since when.
+static DUMPS: Mutex<Option<HashMap<usize, (usize, f64)>>> = Mutex::new(None);
+
+pub fn configure_dump(range: f32) {
+    let r = if range.is_finite() { range.clamp(0.0, 5000.0) } else { 1000.0 };
+    DUMP_RANGE.store(r.to_bits(), Ordering::Relaxed);
+}
+
+pub fn dump_range() -> f32 {
+    fload(&DUMP_RANGE)
+}
+
+/// Whether the ship empties its magazines now (see DUMP_RANGE); starts and ends the state, with its log lines.
+unsafe fn dumping(ship: usize) -> bool {
+    let range = fload(&DUMP_RANGE);
+    let Ok(mut g) = DUMPS.try_lock() else { return false };
+    let m = g.get_or_insert_with(HashMap::new);
+    if range <= 0.0 {
+        m.clear();
+        return false;
+    }
+    let now = read::<f64>(CLOCK);
+    let target = read::<usize>(ship + OFF_TARGET);
+    let d = target_distance(ship);
+    let in_range = live_ship(target) && d.is_finite() && d <= range;
+    if let Some(&(t0, since)) = m.get(&ship) {
+        if t0 == target && in_range && now >= since {
+            return true;
+        }
+        m.remove(&ship);
+        if DEBUG_LOG.load(Ordering::Relaxed) {
+            log::info!(
+                "hf_elite_pilots: DUMP end {ship:#x} -> {t0:#x} after {:.1} s ({})",
+                now - since,
+                if t0 != target { "target changed" } else { "out of range" }
+            );
+        }
+        return false;
+    }
+    if in_range && aimfix::hit_recent(ship, target, now, DUMP_HIT_SECONDS) {
+        if m.len() > 64 {
+            m.clear();
+        }
+        m.insert(ship, (target, now));
+        if DEBUG_LOG.load(Ordering::Relaxed) {
+            log::info!("hf_elite_pilots: DUMP start {ship:#x} -> {target:#x} at {d:.0} u: on target, magazines emptied at the stock rate");
+        }
+        return true;
+    }
+    false
+}
+
+/// Ends the ship's dump once its magazines are empty.
+unsafe fn dump_done(ship: usize) {
+    let Ok(mut g) = DUMPS.try_lock() else { return };
+    if let Some((t0, since)) = g.as_mut().and_then(|m| m.remove(&ship)) {
+        if DEBUG_LOG.load(Ordering::Relaxed) {
+            log::info!(
+                "hf_elite_pilots: DUMP end {ship:#x} -> {t0:#x} after {:.1} s (magazines empty)",
+                read::<f64>(CLOCK) - since
+            );
+        }
+    }
+}
+
 /// Longest burst point blank, and the share of randomness on the intervals.
 const BURST_MAX: f32 = 5.0;
 const JITTER: f32 = 0.2;
@@ -267,6 +338,8 @@ pub unsafe fn tick(ship: usize) {
     let mut stretched = 0u32;
     let mut held = 0u32;
     let mut distance: Option<f32> = None;
+    let dump = enabled() && dumping(ship);
+    let mut dump_loaded = false;
     for group in OFF_GUN_GROUPS {
         let (begin, end) = (read::<usize>(ship + group), read::<usize>(ship + group + 8));
         if !plausible(begin) || end <= begin || (end - begin) % LINK_SIZE != 0 || (end - begin) / LINK_SIZE > MAX_GUNS {
@@ -303,6 +376,19 @@ pub unsafe fn tick(ship: usize) {
             }
             let t = read::<f32>(gun + OFF_RATE_TIMER);
             if !t.is_finite() {
+                continue;
+            }
+            if dump {
+                // v1.31.0: on target: the stock rate, the burst and volley state start over afterwards
+                if read::<f32>(gun + OFF_LOADED) >= 1.0 {
+                    dump_loaded = true;
+                }
+                guns.insert(gun, (t, 0, 1));
+                if let Ok(mut vg) = VOLLEYS.try_lock() {
+                    if let Some(vm) = vg.as_mut() {
+                        vm.remove(&(ship + molot as usize));
+                    }
+                }
                 continue;
             }
             // v0.87: the reserve: far away, the last RESERVE_SHARE of the magazine waits for close range
@@ -440,6 +526,9 @@ pub unsafe fn tick(ship: usize) {
         }
     }
     drop(g);
+    if dump && !dump_loaded && friend.is_none() {
+        dump_done(ship);
+    }
     if let Some(f) = friend {
         if friend_held > 0 && DEBUG_LOG.load(Ordering::Relaxed) {
             let now = read::<f64>(CLOCK);

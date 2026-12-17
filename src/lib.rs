@@ -36,6 +36,7 @@ mod speed;
 mod damage;
 mod mirror;
 mod target;
+mod aimfix;
 
 use std::collections::HashMap;
 use std::ffi::{c_char, CStr};
@@ -253,6 +254,18 @@ const MBEAM_SALVO_GAP: f64 = 0.5;
 /// edge blocks it (why "too late to turn").
 const MBEAM_TURN_DECEL: f32 = 110.0;
 const MBEAM_TURN_MARGIN: f32 = 0.5;
+/// v1.31.1 (Stereosourcil's correction, 17/12 17:35 log combat 3 +8.7 s: "il se dirige proche d'un ennemi"): a side is
+/// blocked when the ship's path that way (own velocity + MBEAM_TURN_DECEL across, every 0.25 s up to
+/// MBEAM_FOE_PATH_SECONDS) comes within MBEAM_FOE_CLEAR of an enemy and closer than it is now (by MBEAM_FOE_CLOSER).
+/// Replaces the enemy-group centre test, which sat in empty space between enemies on both sides.
+const MBEAM_FOE_PATH_SECONDS: f32 = 2.5;
+const MBEAM_FOE_CLEAR: f32 = 400.0;
+const MBEAM_FOE_CLOSER: f32 = 50.0;
+/// v1.31.1 (same correction: "continuer son sens de glissade en faisant un virage, pas un demi-tour serré"): at
+/// MBEAM_CURVE_SPEED or more, the beam course stays within MBEAM_CURVE_DEG of the velocity, turned toward the chosen
+/// side; recomputed each tick, it makes a curve that keeps the speed instead of a square brake.
+const MBEAM_CURVE_SPEED: f32 = 100.0;
+const MBEAM_CURVE_DEG: f32 = 60.0;
 /// v1.17.0, STRIKE (Stereosourcil, 10:14 log +95.0 s and +63.2 s: "l'ennemi vient de tirer et il est exposé, c'est le moment
 /// de frapper"; both times he flew straight onto the nearest enemy, 640-700 u off, right after it fired): the nearest
 /// enemy within STRIKE_RANGE with half of its guns or more STRIKE_START_SECONDS or more from a round (v1.17.2; was:
@@ -828,6 +841,14 @@ struct Config {
     flare_volley: u32,
     /// v1.30.0: a missile is dodged without flares when the ship crosses its line at this speed or more (u/s).
     flare_dodge_speed: f32,
+    /// v1.31.0 (Stereosourcil, 17/12): allied AI ships correct their aim from where their last shells passed the target
+    /// (aimfix.rs). Default true.
+    aim_learning: bool,
+    /// v1.31.0: the largest share of the mean miss corrected (0..1). Default 0.8.
+    aim_learning_max: f32,
+    /// v1.31.0: once a shell hit the target within this distance (u), the AK-100 / D-80 guns empty their magazines at
+    /// the stock rate (firecontrol.rs). 0 = off. Default 1000.
+    dump_on_hit_range: f32,
     /// v1.5: never closer than 850 units to an enemy with magazines, pushed harder once they are 70 % full.
     reload_keep_away: bool,
     /// v1.5: an ally holds its guns while the player or another ally is in its line of fire.
@@ -959,6 +980,9 @@ impl Default for Config {
             ally_flares: true,
             flare_volley: 8,
             flare_dodge_speed: 100.0,
+            aim_learning: true,
+            aim_learning_max: 0.8,
+            dump_on_hit_range: 1000.0,
             reload_keep_away: true,
             hold_fire_friends: true,
             missile_armor_min: 10,
@@ -5362,12 +5386,26 @@ unsafe fn artillery_steer(creature: usize) {
             if mt.is_finite() && mt < MBEAM_SECONDS && d.is_finite() && d > 1.0 {
                 let (ux, uy) = (dx / d, dy / d); // from the missile to the ship
                 let perp = |side: f32| (-uy * side, ux * side);
+                // v1.31.1: the path that way comes close to an enemy (see MBEAM_FOE_CLEAR)
+                let (pvx, pvy) = if vel_x.is_finite() && vel_y.is_finite() { (vel_x, vel_y) } else { (0.0, 0.0) };
                 let toward_group = |x: f32, y: f32| {
-                    foes_center.0.is_finite() && {
-                        let (gx_, gy_) = (foes_center.0 - sx, foes_center.1 - sy);
-                        let g = gx_.hypot(gy_);
-                        g > 1.0 && (x * gx_ + y * gy_) / g > SPRINT_FOES_START_COS
-                    }
+                    enemy_pos.iter().any(|&(ex, ey)| {
+                        let now_d = (ex - sx).hypot(ey - sy);
+                        if !now_d.is_finite() {
+                            return false;
+                        }
+                        let mut t = 0.25f32;
+                        while t <= MBEAM_FOE_PATH_SECONDS + 1.0e-3 {
+                            let a = 0.5 * MBEAM_TURN_DECEL * t * t;
+                            let (qx, qy) = (sx + pvx * t + x * a, sy + pvy * t + y * a);
+                            let dd = (ex - qx).hypot(ey - qy);
+                            if dd < MBEAM_FOE_CLEAR && dd < now_d - MBEAM_FOE_CLOSER {
+                                return true;
+                            }
+                            t += 0.25;
+                        }
+                        false
+                    })
                 };
                 // v1.23.3: toward a close gun about to fire is blocked too (see MBEAM_DOWN_MAX's note)
                 let toward_gun = |x: f32, y: f32| {
@@ -5437,7 +5475,7 @@ unsafe fn artillery_steer(creature: usize) {
                     // v1.14.4: a fresh choice inside the lock keeps the slide (no turnaround); later, never changed
                     if !locked && blocked(side) && !blocked(-side) {
                         side = -side;
-                        why = Some(if anti_bad(perp(-side).0, perp(-side).1) { "edge" } else { "enemy group" });
+                        why = Some(if anti_bad(perp(-side).0, perp(-side).1) { "edge" } else { "enemy close" });
                     } else if !locked && anti_bad(perp(side).0, perp(side).1) && !anti_bad(perp(-side).0, perp(-side).1) {
                         // v1.21.8 (Stereosourcil's correction, 20:48 log combat 1 +18.6 s, "pas droit vers les missiles"): an
                         // edge is a hard block, the enemy group only a soft one. A1 at x 1460 kept "away from enemy"
@@ -5480,6 +5518,21 @@ unsafe fn artillery_steer(creature: usize) {
                     let k = kx_.hypot(ky_);
                     if k >= MBEAM_KEEP {
                         (cx, cy) = (kx_ / k, ky_ / k);
+                    }
+                }
+                // v1.31.1: a curve from the velocity, not a square turn (see MBEAM_CURVE_SPEED)
+                let pv = pvx.hypot(pvy);
+                if pv >= MBEAM_CURVE_SPEED && mt >= MBEAM_LEAN_SECONDS {
+                    let (vx1, vy1) = (pvx / pv, pvy / pv);
+                    let ang = (vx1 * cy - vy1 * cx).atan2(vx1 * cx + vy1 * cy);
+                    let lim = MBEAM_CURVE_DEG.to_radians();
+                    if ang.abs() > lim {
+                        let r = lim * ang.signum();
+                        let (qx, qy) = (vx1 * r.cos() - vy1 * r.sin(), vx1 * r.sin() + vy1 * r.cos());
+                        // never within 30 degrees of the missile (MGUARD keeps its own 60-degree cone later)
+                        if qx * ux + qy * uy > -0.87 && !anti_bad(qx, qy) {
+                            (cx, cy) = (qx, qy);
+                        }
                     }
                 }
                 if mt < MBEAM_LEAN_SECONDS {
@@ -6475,6 +6528,18 @@ unsafe extern "C" fn init() -> bool {
         Ok(true) => log::info!("hf_elite_pilots: ALLYDMG allies take x {:.2} damage (ally_damage_taken), deal x {:.2} (ally_damage_dealt, gun reload)", damage::factor(), stock_reload::ally_rate()),
         Ok(false) => log::info!("hf_elite_pilots: ALLYDMG off (ally_damage_taken 1)"),
         Err(error) => log::warn!("hf_elite_pilots: ally damage factor not installed: {error}"),
+    }
+    // v1.31.0: allies correct their aim between shots, and empty their magazines once on target. Separate and optional.
+    aimfix::configure(config.aim_learning, config.aim_learning_max);
+    firecontrol::configure_dump(config.dump_on_hit_range);
+    match aimfix::install() {
+        Ok(true) => log::info!(
+            "hf_elite_pilots: AIMFIX allies correct their aim from their last shells (up to {:.0} % of the mean miss), magazines emptied once on target within {:.0} u",
+            aimfix::max_gain() * 100.0,
+            firecontrol::dump_range()
+        ),
+        Ok(false) => log::info!("hf_elite_pilots: AIMFIX off (aim_learning false)"),
+        Err(error) => log::warn!("hf_elite_pilots: aim correction not installed: {error}"),
     }
     // v1.24.0: allies keep the mirror engine running when one engine locks. Separate and optional.
     mirror::configure(config.ally_mirror_engines);

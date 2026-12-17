@@ -22,11 +22,11 @@ None of this was tuned by feel. Most of the rules come from my own games: I comp
 
 **Engines.** Sprinting (going past cruise speed) and boosting depend on engine temperature: past a certain point it eases off, so an engine doesn't lock up at the worst possible moment.
 
-**Gunnery: Smartfire.** Guns fire in volleys, with bursts matched to the target's distance so the magazine isn't emptied from too far away. The 180 mm guns are saved for big targets.
+**Gunnery: Smartfire.** Allies aim like a player who corrects between shots: each shell is followed, and the next one is shifted to make up for where the last ones missed. Guns fire in volleys, with short bursts at long range so the magazine isn't emptied from too far away. At short and medium range they fire a few ranging shots, and once one lands they empty the magazine on the target. The 180 mm guns are saved for big targets.
 
 ![Smartfire](docs/smartfire.webp)
 
-*Smartfire: volley control.*
+*Smartfire: volleys and aim correction.*
 
 **Falling back.** Under too much fire, the ally backs off for a few seconds and then comes back. It only leaves the battle when it's too badly damaged (less than 70% of its parts left), when it's burning with no fire suppression left, or when it has no ammo box left.
 
