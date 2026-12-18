@@ -91,7 +91,19 @@ struct Series {
     tvel: (f32, f32),
     /// When a shell last hit (clock).
     last_hit: f64,
+    /// v1.37.0: the last shells' results, wild misses included: (clock, |miss| u, hit, target velocity then).
+    shots: Vec<(f64, f32, bool, (f32, f32))>,
 }
+
+/// v1.37.0 (Stereosourcil, 18/12: "vider son chargeur que s'il sait qu'il va toucher"): the dump starts only after
+/// SURE_SHOTS shells in a row hit or passed within SURE_MISS u, the target flying as it did then (SURE_TURN_DEG,
+/// SURE_SPEED_CHANGE); it stops on a shell missing by more than LOST_MISS u.
+const SURE_SHOTS: usize = 2;
+const SURE_MISS: f32 = 30.0;
+pub const SURE_TURN_DEG: f32 = 30.0;
+pub const SURE_SPEED_CHANGE: f32 = 40.0;
+const LOST_MISS: f32 = 60.0;
+const SHOTS_KEEP: usize = 4;
 
 struct State {
     next_scan: f64,
@@ -120,13 +132,52 @@ unsafe fn enemy(ship: usize) -> bool {
     live_ship(ship) && read::<f32>(ship + OFF_SIDE) < 0.0
 }
 
-/// v1.31.0 (Stereosourcil, 17/12: "à courte/moyenne portée, l'allié fait quelques tirs pour ajuster sa visée, et s'il
-/// fait mouche, il vide son chargeur"): whether one of `owner`'s shells hit `target` within the last `within` s.
-pub fn hit_recent(owner: usize, target: usize, now: f64, within: f64) -> bool {
+/// v1.37.0: keeps the last SHOTS_KEEP results of a series.
+fn note_shot(s: &mut Series, now: f64, miss: f32, hit: bool, target: usize) {
+    s.shots.retain(|e| now >= e.0 && now - e.0 < AIM_RESET_SECONDS);
+    let v = unsafe { body_velocity(target) }.unwrap_or((0.0, 0.0));
+    s.shots.push((now, miss, hit, v));
+    if s.shots.len() > SHOTS_KEEP {
+        s.shots.remove(0);
+    }
+}
+
+/// Whether the target flies as it did with velocity `then` (same heading within SURE_TURN_DEG when moving, same speed
+/// within SURE_SPEED_CHANGE).
+pub fn steady(then: (f32, f32), now: (f32, f32)) -> bool {
+    let (a, b) = (then.0.hypot(then.1), now.0.hypot(now.1));
+    if (a - b).abs() > SURE_SPEED_CHANGE || (now.0 - then.0).hypot(now.1 - then.1) > SURE_SPEED_CHANGE * 2.0 {
+        return false;
+    }
+    if a >= AIM_TURN_SPEED && b >= AIM_TURN_SPEED {
+        return (then.0 * now.0 + then.1 * now.1) / (a * b) >= SURE_TURN_DEG.to_radians().cos();
+    }
+    true
+}
+
+/// v1.37.0: the dump is sure: the last SURE_SHOTS shells of `owner` on `target` hit or passed within SURE_MISS, the
+/// newest within `within` s, and the target still flies as it did at the first of them. Returns its velocity now.
+pub fn sure(owner: usize, target: usize, now: f64, within: f64) -> Option<(f32, f32)> {
+    let Ok(g) = STATE.try_lock() else { return None };
+    let s = g.as_ref()?.series.get(&(owner, target))?;
+    if s.shots.len() < SURE_SHOTS {
+        return None;
+    }
+    let last = &s.shots[s.shots.len() - SURE_SHOTS..];
+    let newest = last[SURE_SHOTS - 1].0;
+    if !(now >= newest && now - newest <= within) || !last.iter().all(|e| e.2 || e.1 <= SURE_MISS) {
+        return None;
+    }
+    let v = unsafe { body_velocity(target) }?;
+    if steady(last[0].3, v) { Some(v) } else { None }
+}
+
+/// v1.37.0: a shell of `owner` on `target` observed after `since` missed by more than LOST_MISS.
+pub fn missed_since(owner: usize, target: usize, since: f64) -> bool {
     let Ok(g) = STATE.try_lock() else { return false };
     g.as_ref()
         .and_then(|st| st.series.get(&(owner, target)))
-        .is_some_and(|s| s.last_hit > 0.0 && now >= s.last_hit && now - s.last_hit <= within)
+        .is_some_and(|s| s.shots.iter().any(|e| e.0 > since && !e.2 && e.1 > LOST_MISS))
 }
 
 /// The gain for a series with `n` observed shells.
@@ -151,7 +202,14 @@ fn mean(misses: &[(f64, f32)]) -> f32 {
 
 /// Notes one shell's miss (`miss`: shell minus target at the closest approach, across `dir`'s normal).
 fn record(state: &mut State, t: &Track, miss: f32, now: f64, hit: bool) {
-    if !miss.is_finite() || miss.abs() > AIM_TRACK_MISS {
+    if !miss.is_finite() {
+        return;
+    }
+    if miss.abs() > AIM_TRACK_MISS {
+        // v1.37.0: a wild miss still counts against the dump (not for the aim correction)
+        if let Some(s) = state.series.get_mut(&(t.owner, t.target)) {
+            note_shot(s, now, miss.abs(), false, t.target);
+        }
         return;
     }
     let raw = miss + t.applied;
@@ -170,6 +228,7 @@ fn record(state: &mut State, t: &Track, miss: f32, now: f64, hit: bool) {
     if hit {
         s.last_hit = now;
     }
+    note_shot(s, now, miss.abs(), hit, t.target);
     s.tvel = unsafe { body_velocity(t.target) }.unwrap_or((0.0, 0.0));
     if DEBUG_LOG.load(Ordering::Relaxed) {
         let next = (gain(s.misses.len()) * mean(&s.misses)).clamp(-AIM_MAX_SHIFT, AIM_MAX_SHIFT);

@@ -148,6 +148,47 @@ unsafe fn plates(target: usize, now: f64) -> u32 {
 
 /// Every tick of an allied AI ship: hold its launches while its target has too few armour plates or while it flies
 /// too fast horizontally.
+/// v1.35.3 (Stereosourcil, 18/12 17:14 log combat 2 +105.9 s: A1 lost 18 % to the missile A2 had launched 3 s before,
+/// A1 about 120 u off A2's line to its target): no launch while the player's ship or another ally is within
+/// FRIEND_LINE u (+ half its size) of the straight line from the ship to its target.
+const FRIEND_LINE: f32 = 200.0;
+/// Seconds between two "friend in the line" MSAVE lines per ship.
+const FRIEND_LOG_GAP: f64 = 3.0;
+static FRIEND_LOGGED: Mutex<Option<HashMap<usize, f64>>> = Mutex::new(None);
+
+/// The player's ship or another ally near the segment from `ship` to `target`, if any.
+unsafe fn friend_on_path(ship: usize, target: usize) -> Option<usize> {
+    let (sx, sy) = (read::<f32>(ship + OFF_POS_X), read::<f32>(ship + OFF_POS_Y));
+    let (tx, ty) = (read::<f32>(target + OFF_POS_X), read::<f32>(target + OFF_POS_Y));
+    let (lx, ly) = (tx - sx, ty - sy);
+    let len = lx.hypot(ly);
+    if !(len.is_finite() && len > 1.0) {
+        return None;
+    }
+    let (ux, uy) = (lx / len, ly / len);
+    let (begin, end) = (read::<usize>(CREATURES_BEGIN), read::<usize>(CREATURES_END));
+    if !plausible(begin) || end <= begin {
+        return None;
+    }
+    for slot in (begin..end).step_by(0x18).take(MAX_CREATURES) {
+        let f: usize = read(slot + 8);
+        if f == ship || !live_ship(f) || !(read::<f32>(f + OFF_SIDE) > 0.0) {
+            continue;
+        }
+        let (dx, dy) = (read::<f32>(f + OFF_POS_X) - sx, read::<f32>(f + OFF_POS_Y) - sy);
+        let along = dx * ux + dy * uy;
+        if !(along > 0.0 && along < len) {
+            continue;
+        }
+        let r = read::<f32>(f + OFF_RADIUS).clamp(0.0, 600.0);
+        let r = if r.is_finite() { r } else { 0.0 };
+        if (dx * uy - dy * ux).abs() < FRIEND_LINE + 0.5 * r {
+            return Some(f);
+        }
+    }
+    None
+}
+
 pub unsafe fn tick(ship: usize, now: f64) {
     let min = MIN_ARMOR.load(Ordering::Relaxed);
     let max_vx = f32::from_bits(MAX_VX.load(Ordering::Relaxed));
@@ -162,11 +203,33 @@ pub unsafe fn tick(ship: usize, now: f64) {
     let armour = min > 0 && n < min;
     let vx = body_velocity(ship).map_or(f32::NAN, |v| v.0);
     let speed = max_vx > 0.0 && vx.is_finite() && vx.abs() > max_vx;
-    if armour || speed {
+    let friend = friend_on_path(ship, target);
+    if let Some(f) = friend {
+        if DEBUG_LOG.load(Ordering::Relaxed) {
+            if let Ok(mut g) = FRIEND_LOGGED.try_lock() {
+                let m = g.get_or_insert_with(HashMap::new);
+                if m.len() > 64 {
+                    m.clear();
+                }
+                let last = m.get(&ship).copied().unwrap_or(f64::NEG_INFINITY);
+                if !(now >= last && now - last < FRIEND_LOG_GAP) {
+                    m.insert(ship, now);
+                    log::info!(
+                        "hf_elite_pilots: MSAVE {ship:#x} t {now:.2}: target {target:#x}, {} {f:#x} in the line: missile held",
+                        if read::<u8>(f + OFF_AI_FLAG) == 0 { "the player" } else { "ally" }
+                    );
+                }
+            }
+        }
+    }
+    if armour || speed || friend.is_some() {
         let cd = read::<f32>(ship + OFF_LAUNCH_CD);
         if !(cd.is_finite() && cd >= HOLD) {
             ((ship + OFF_LAUNCH_CD) as *mut f32).write_unaligned(HOLD);
         }
+    }
+    if !enabled() {
+        return;
     }
     if let Ok(mut g) = LOGGED.try_lock() {
         let m = g.get_or_insert_with(HashMap::new);

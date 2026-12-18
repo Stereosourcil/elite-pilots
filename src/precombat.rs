@@ -115,6 +115,8 @@ struct Settings {
     sprite_artillery: Vec<u8>,
     /// v1.28.4: picture file for the Artillerie button (relative to the game folder), loaded over the named sprite.
     file_artillery: Option<Vec<u8>>,
+    /// v1.36.0: same for the Standard button.
+    file_standard: Option<Vec<u8>>,
     offset: (f32, f32),
 }
 
@@ -122,10 +124,12 @@ struct Settings {
 struct Picture {
     name: Vec<u8>,
     file: Option<Vec<u8>>,
+    /// Index in FILE_BROKEN of this file (0 Artillerie, 1 Standard).
+    slot: usize,
 }
 
-/// Set when the picture file failed to load once: the named sprite is used from then on.
-static FILE_BROKEN: AtomicBool = AtomicBool::new(false);
+/// Set when a picture file failed to load once: the named sprite is used from then on (0 Artillerie, 1 Standard).
+static FILE_BROKEN: [AtomicBool; 2] = [const { AtomicBool::new(false) }; 2];
 static SETTINGS: Mutex<Option<Settings>> = Mutex::new(None);
 
 /// NUL-terminated printable ASCII for the native sprite setter.
@@ -133,21 +137,38 @@ fn sprite_name(text: &str) -> Vec<u8> {
     text.bytes().filter(|b| (0x21..0x7f).contains(b)).chain([0]).collect()
 }
 
-pub fn configure(sprite_standard: &str, sprite_artillery: &str, file_artillery: &str, offset_x: f32, offset_y: f32) {
-    let file = file_artillery.trim();
-    // the game resolves a relative file name from its own folder (the executable's)
-    let found = !file.is_empty()
-        && std::env::current_exe().ok().and_then(|exe| exe.parent().map(|dir| dir.join(file))).is_some_and(|p| p.is_file());
-    if !file.is_empty() && !found {
-        log::warn!("hf_elite_pilots: button picture {file} not found, the Artillerie button keeps {sprite_artillery}");
-    } else if found {
-        log::info!("hf_elite_pilots: Artillerie button picture: {file}");
+/// A picture file for one button, if it exists (the game resolves a relative file name from its own folder).
+fn picture_file(file: &str, button: &str, sprite: &str) -> Option<Vec<u8>> {
+    let file = file.trim();
+    if file.is_empty() {
+        return None;
     }
+    let found = std::env::current_exe().ok().and_then(|exe| exe.parent().map(|dir| dir.join(file))).is_some_and(|p| p.is_file());
+    if found {
+        log::info!("hf_elite_pilots: {button} button picture: {file}");
+        Some(sprite_name(file))
+    } else {
+        log::warn!("hf_elite_pilots: button picture {file} not found, the {button} button keeps {sprite}");
+        None
+    }
+}
+
+pub fn configure(
+    sprite_standard: &str,
+    sprite_artillery: &str,
+    file_standard: &str,
+    file_artillery: &str,
+    offset_x: f32,
+    offset_y: f32,
+) {
+    let file_artillery = picture_file(file_artillery, "Artillerie", sprite_artillery);
+    let file_standard = picture_file(file_standard, "Standard", sprite_standard);
     if let Ok(mut settings) = SETTINGS.lock() {
         *settings = Some(Settings {
             sprite_standard: sprite_name(sprite_standard),
             sprite_artillery: sprite_name(sprite_artillery),
-            file_artillery: if found { Some(sprite_name(file)) } else { None },
+            file_artillery,
+            file_standard,
             offset: (
                 if offset_x.is_finite() { offset_x } else { 0.0 },
                 if offset_y.is_finite() { offset_y } else { 0.0 },
@@ -160,15 +181,16 @@ fn sprite_for(profile: u32) -> Picture {
     if let Ok(guard) = SETTINGS.lock() {
         if let Some(settings) = &*guard {
             return if profile == PROFILE_ARTILLERY {
-                let file = settings.file_artillery.clone().filter(|_| !FILE_BROKEN.load(Ordering::Relaxed));
-                Picture { name: settings.sprite_artillery.clone(), file }
+                let file = settings.file_artillery.clone().filter(|_| !FILE_BROKEN[0].load(Ordering::Relaxed));
+                Picture { name: settings.sprite_artillery.clone(), file, slot: 0 }
             } else {
-                Picture { name: settings.sprite_standard.clone(), file: None }
+                let file = settings.file_standard.clone().filter(|_| !FILE_BROKEN[1].load(Ordering::Relaxed));
+                Picture { name: settings.sprite_standard.clone(), file, slot: 1 }
             };
         }
     }
     let name = if profile == PROFILE_ARTILLERY { b"order_bombing_on\0".to_vec() } else { b"order_unset\0".to_vec() };
-    Picture { name, file: None }
+    Picture { name, file: None, slot: 0 }
 }
 
 fn offset() -> (f32, f32) {
@@ -424,10 +446,10 @@ unsafe fn paint(gui: usize, picture: &Picture) -> bool {
     let set_name: SetSpriteNameFn = std::mem::transmute(SET_SPRITE_NAME);
     set_name(sprite as *mut u8, file.as_ptr(), 1);
     load_gui(gui);
-    if read::<usize>(sprite + SPRITE_MEDIA) == 0 && !FILE_BROKEN.swap(true, Ordering::Relaxed) {
+    if read::<usize>(sprite + SPRITE_MEDIA) == 0 && !FILE_BROKEN[picture.slot].swap(true, Ordering::Relaxed) {
         let shown = String::from_utf8_lossy(&file[..file.len() - 1]).into_owned();
         log::warn!("hf_elite_pilots: button picture {shown} did not load, the named sprite is used instead");
-        return paint(gui, &Picture { name: picture.name.clone(), file: None });
+        return paint(gui, &Picture { name: picture.name.clone(), file: None, slot: picture.slot });
     }
     true
 }

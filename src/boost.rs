@@ -226,6 +226,43 @@ fn start(creature: usize, now: f64, max_temperature: f32, shot: bool) -> bool {
     true
 }
 
+/// v1.32.0 (Stereosourcil, 17/12: "pendant la glissade, quand je sens que les obus vont me toucher, j'ajuste toujours
+/// en faisant des petits coups de boost"): a short boost of `seconds` for a shell about to pass through the ship. It
+/// ignores the regular boost's cooldown (only a boost under way blocks it) and uses the shot boost's temperatures.
+pub fn tap(creature: usize, now: f64, seconds: f64) -> bool {
+    tap_from(creature, now, seconds, SHOT_BOOST_START_TEMPERATURE)
+}
+
+/// v1.35.0: `tap` allowed to start up to `max_start` degrees (SALVO: one boost across a missile salvo; the boost still
+/// stops at SHOT_BOOST_CUT_TEMPERATURE).
+pub fn tap_from(creature: usize, now: f64, seconds: f64, max_start: f32) -> bool {
+    if !enabled() {
+        return false;
+    }
+    if temperature(creature).is_some_and(|t| t >= max_start) || engine_locked(creature) || calming(creature) {
+        return false;
+    }
+    let Ok(mut guard) = ACTIVE.try_lock() else { return false };
+    let map = guard.get_or_insert_with(HashMap::new);
+    let entry = map.entry(creature).or_insert((f64::NEG_INFINITY, f64::NEG_INFINITY));
+    if entry.1 - now > 60.0 {
+        *entry = (f64::NEG_INFINITY, f64::NEG_INFINITY);
+    }
+    if now < entry.0 {
+        return false; // already boosting
+    }
+    *entry = (now + seconds, entry.1.max(now + seconds));
+    drop(guard);
+    if let Ok(mut g) = SHOT_BOOST.try_lock() {
+        let m = g.get_or_insert_with(HashMap::new);
+        if m.len() > 64 {
+            m.clear();
+        }
+        m.insert(creature, true);
+    }
+    true
+}
+
 fn shot_boost(creature: usize) -> bool {
     SHOT_BOOST.try_lock().ok().and_then(|g| g.as_ref().and_then(|m| m.get(&creature).copied())).unwrap_or(false)
 }

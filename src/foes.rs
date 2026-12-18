@@ -55,7 +55,14 @@ pub struct Info {
     pub heavy: bool,
     /// Share (0..1) of its columns whose highest part is armour; NaN when unread.
     pub top_cover: f32,
+    /// v1.33.0: it carries a rocket launcher (gun OID ROCKET_PREFIX), and only rocket launchers.
+    pub rockets: bool,
+    pub rockets_only: bool,
 }
+
+/// v1.33.0 (Stereosourcil, 17/12 18:05 log: "E3 a lancé des roquettes, A2 avait LARGEMENT le temps de réagir"): the
+/// RSZO 220 launchers (MDL_RSZO_220, ammo ITEM_AMMO_220MM, muzzle speed 150 u/s in the game's ammo table).
+const ROCKET_PREFIX: &str = "MDL_RSZO";
 
 /// Per enemy: (read at, info, what was logged: heavy, top cover in %).
 static CACHE: Mutex<Option<HashMap<usize, (f64, Info, Option<(bool, i32)>)>>> = Mutex::new(None);
@@ -84,10 +91,12 @@ pub(crate) unsafe fn calibre(part: usize) -> Option<i32> {
     plausible(record).then(|| read::<i32>(record + STAT_CAL))
 }
 
-/// The calibre keys of the ship's guns (both gun groups, as lib.rs guns_ready) and the first gun's OID.
-unsafe fn guns(ship: usize) -> (Vec<i32>, String) {
+/// The calibre keys of the ship's guns (both gun groups, as lib.rs guns_ready), the first gun's OID, and how many
+/// guns are rocket launchers out of how many.
+unsafe fn guns(ship: usize) -> (Vec<i32>, String, u32, u32) {
     let mut keys: Vec<i32> = Vec::new();
     let mut first = String::new();
+    let (mut rockets, mut total) = (0u32, 0u32);
     for group in OFF_GUN_GROUPS {
         let (begin, end) = (read::<usize>(ship + group), read::<usize>(ship + group + 8));
         if !plausible(begin) || end <= begin || (end - begin) % LINK_SIZE != 0 || (end - begin) / LINK_SIZE > MAX_GUNS {
@@ -97,6 +106,10 @@ unsafe fn guns(ship: usize) -> (Vec<i32>, String) {
             let gun: usize = read(link + OFF_LINK_TARGET);
             if !plausible(gun) || read::<usize>(gun + OFF_NODE_OWNER_PART) != ship {
                 continue;
+            }
+            total += 1;
+            if oid(gun).starts_with(ROCKET_PREFIX) {
+                rockets += 1;
             }
             if let Some(k) = calibre(gun) {
                 if !keys.contains(&k) {
@@ -109,7 +122,7 @@ unsafe fn guns(ship: usize) -> (Vec<i32>, String) {
         }
     }
     keys.sort();
-    (keys, first)
+    (keys, first, rockets, total)
 }
 
 /// (plates, columns, top cover, bottom cover).
@@ -154,7 +167,7 @@ unsafe fn cover(ship: usize) -> (u32, usize, f32, f32) {
 
 /// What `ship` (an enemy) carries; read again every REREAD seconds; a change is logged (TOPARMOR / CALIBRE).
 pub unsafe fn info(ship: usize, now: f64) -> Info {
-    let unread = Info { heavy: false, top_cover: f32::NAN };
+    let unread = Info { heavy: false, top_cover: f32::NAN, rockets: false, rockets_only: false };
     let Ok(mut g) = CACHE.try_lock() else { return unread };
     let m = g.get_or_insert_with(HashMap::new);
     if let Some(&(t, i, _)) = m.get(&ship) {
@@ -166,14 +179,19 @@ pub unsafe fn info(ship: usize, now: f64) -> Info {
         m.retain(|_, e| (now - e.0).abs() < 60.0);
     }
     let heavy_key = HEAVY_KEY.load(Ordering::Relaxed);
-    let (keys, first) = guns(ship);
+    let (keys, first, rockets, total) = guns(ship);
     let (plates, ncols, top, bottom) = cover(ship);
-    let i = Info { heavy: heavy_key > 0 && keys.contains(&heavy_key), top_cover: top };
+    let i = Info {
+        heavy: heavy_key > 0 && keys.contains(&heavy_key),
+        top_cover: top,
+        rockets: rockets > 0,
+        rockets_only: rockets > 0 && rockets == total,
+    };
     let shown = (i.heavy, if top.is_finite() { (top * 100.0).round() as i32 } else { -1 });
     let before = m.get(&ship).and_then(|e| e.2);
     if before.map_or(true, |b| b.0 != shown.0) {
         log::info!(
-            "hf_elite_pilots: CALIBRE enemy {ship:#x} | gun calibre keys {keys:?} (first gun {first}) | heavy (key {heavy_key}) {}",
+            "hf_elite_pilots: CALIBRE enemy {ship:#x} | gun calibre keys {keys:?} (first gun {first}) | heavy (key {heavy_key}) {} | rocket launchers {rockets} of {total}",
             if i.heavy { "yes: kept at a distance, no UNDER / OVER" } else { "no" }
         );
     }

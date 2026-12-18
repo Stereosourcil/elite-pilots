@@ -81,13 +81,20 @@ pub fn configure_volley(on: bool, molot: bool) {
     MOLOT_VOLLEY.store(molot, Ordering::Relaxed);
 }
 /// v1.31.0 (Stereosourcil, 17/12: "à courte/moyenne portée, l'allié fait quelques tirs pour ajuster sa visée, et s'il
-/// fait mouche, il vide son chargeur"): once a shell of the ship hit its target (aimfix.rs) less than DUMP_HIT_SECONDS
-/// ago and the target is within `dump_on_hit_range`, its AK-100 / D-80 guns fire at the stock rate (no burst pause, no
+/// fait mouche, il vide son chargeur"; v1.37.0: only when sure, see aimfix::sure): once the ship's last shells hit its
+/// target (aimfix.rs), the newest less than DUMP_HIT_SECONDS and the target is within `dump_on_hit_range`, its AK-100 / D-80 guns fire at the stock rate (no burst pause, no
 /// volley wait) until their magazines are empty, the target changes or moves out of range. 0 = off.
 static DUMP_RANGE: AtomicU32 = AtomicU32::new(0x447a_0000); // 1000.0
-const DUMP_HIT_SECONDS: f64 = 1.0;
-/// Per ship: the target it is emptying its magazines on, since when.
-static DUMPS: Mutex<Option<HashMap<usize, (usize, f64)>>> = Mutex::new(None);
+const DUMP_HIT_SECONDS: f64 = 1.5;
+/// Per ship: the target it is emptying its magazines on, since when, the target's velocity then (v1.37.0).
+static DUMPS: Mutex<Option<HashMap<usize, (usize, f64, (f32, f32))>>> = Mutex::new(None);
+
+/// v1.37.0 (Stereosourcil, 18/12: "coup par coup", "imagine clic gauche par clic gauche"): within dump_on_hit_range and
+/// not dumping, each volley is one round per gun (no burst), the next one CLICK_SECONDS later (+-JITTER) or when the
+/// guns are ready if that is longer. aimfix corrects the aim between clicks from every result known by then.
+const CLICK_SECONDS: f32 = 0.5;
+static CLICKS: AtomicU32 = AtomicU32::new(0);
+static FIRST_CLICK: AtomicBool = AtomicBool::new(false);
 
 pub fn configure_dump(range: f32) {
     let r = if range.is_finite() { range.clamp(0.0, 5000.0) } else { 1000.0 };
@@ -111,29 +118,38 @@ unsafe fn dumping(ship: usize) -> bool {
     let target = read::<usize>(ship + OFF_TARGET);
     let d = target_distance(ship);
     let in_range = live_ship(target) && d.is_finite() && d <= range;
-    if let Some(&(t0, since)) = m.get(&ship) {
-        if t0 == target && in_range && now >= since {
+    if let Some(&(t0, since, v0)) = m.get(&ship) {
+        // v1.37.0: also ends once it is no longer sure: a shell missed, or the target changed its flight
+        let why = if t0 != target {
+            "target changed"
+        } else if !in_range || !(now >= since) {
+            "out of range"
+        } else if aimfix::missed_since(ship, target, since) {
+            "miss"
+        } else if body_velocity(target).is_some_and(|v| !aimfix::steady(v0, v)) {
+            "target turned"
+        } else {
             return true;
-        }
+        };
         m.remove(&ship);
         if DEBUG_LOG.load(Ordering::Relaxed) {
-            log::info!(
-                "hf_elite_pilots: DUMP end {ship:#x} -> {t0:#x} after {:.1} s ({})",
-                now - since,
-                if t0 != target { "target changed" } else { "out of range" }
-            );
+            log::info!("hf_elite_pilots: DUMP end {ship:#x} -> {t0:#x} after {:.1} s ({why})", now - since);
         }
         return false;
     }
-    if in_range && aimfix::hit_recent(ship, target, now, DUMP_HIT_SECONDS) {
-        if m.len() > 64 {
-            m.clear();
+    if in_range {
+        if let Some(v) = aimfix::sure(ship, target, now, DUMP_HIT_SECONDS) {
+            if m.len() > 64 {
+                m.clear();
+            }
+            m.insert(ship, (target, now, v));
+            if DEBUG_LOG.load(Ordering::Relaxed) {
+                log::info!(
+                    "hf_elite_pilots: DUMP start {ship:#x} -> {target:#x} at {d:.0} u: sure (last 2 shells on target, target steady), magazines emptied at the stock rate"
+                );
+            }
+            return true;
         }
-        m.insert(ship, (target, now));
-        if DEBUG_LOG.load(Ordering::Relaxed) {
-            log::info!("hf_elite_pilots: DUMP start {ship:#x} -> {target:#x} at {d:.0} u: on target, magazines emptied at the stock rate");
-        }
-        return true;
     }
     false
 }
@@ -141,7 +157,7 @@ unsafe fn dumping(ship: usize) -> bool {
 /// Ends the ship's dump once its magazines are empty.
 unsafe fn dump_done(ship: usize) {
     let Ok(mut g) = DUMPS.try_lock() else { return };
-    if let Some((t0, since)) = g.as_mut().and_then(|m| m.remove(&ship)) {
+    if let Some((t0, since, _)) = g.as_mut().and_then(|m| m.remove(&ship)) {
         if DEBUG_LOG.load(Ordering::Relaxed) {
             log::info!(
                 "hf_elite_pilots: DUMP end {ship:#x} -> {t0:#x} after {:.1} s (magazines empty)",
@@ -340,6 +356,13 @@ pub unsafe fn tick(ship: usize) {
     let mut distance: Option<f32> = None;
     let dump = enabled() && dumping(ship);
     let mut dump_loaded = false;
+    // v1.37.0: click by click within the dump range while not dumping
+    let click = enabled() && !dump && {
+        let range = fload(&DUMP_RANGE);
+        let d = *distance.get_or_insert_with(|| target_distance(ship));
+        range > 0.0 && d.is_finite() && d <= range
+    };
+    let mut clicked = false;
     for group in OFF_GUN_GROUPS {
         let (begin, end) = (read::<usize>(ship + group), read::<usize>(ship + group + 8));
         if !plausible(begin) || end <= begin || (end - begin) % LINK_SIZE != 0 || (end - begin) / LINK_SIZE > MAX_GUNS {
@@ -452,13 +475,21 @@ pub unsafe fn tick(ship: usize) {
                             });
                             let share = ((f - 1.0) / (fload(&MAX_FACTOR) - 1.0).max(0.01)).clamp(0.0, 1.0);
                             let (mut vl, mut vn) = st.map(|s| (s.2, s.3)).unwrap_or((0, 1));
+                            if click {
+                                // one round per gun, then the next click
+                                vl = 1;
+                                vn = 1;
+                            }
                             if vl == 0 {
                                 let top = 1.0 + (BURST_MAX - 1.0) * (1.0 - share);
                                 vl = (1.0 + unit(now) * top).floor().clamp(1.0, BURST_MAX) as u32;
                                 vn = vl;
                             }
                             vl -= 1;
-                            let v = if vl > 0 {
+                            let v = if click {
+                                clicked = true;
+                                t.max(CLICK_SECONDS * jitter(now, JITTER))
+                            } else if vl > 0 {
                                 t * jitter(now, JITTER * 0.5)
                             } else {
                                 let n = vn.max(1) as f32;
@@ -503,13 +534,20 @@ pub unsafe fn tick(ship: usize) {
                 });
                 // a new burst: its length shrinks with the distance (5 shots point blank down to 1-2 far away)
                 let share = ((f - 1.0) / (fload(&MAX_FACTOR) - 1.0).max(0.01)).clamp(0.0, 1.0);
+                if click {
+                    left = 1;
+                    n = 1;
+                }
                 if left == 0 {
                     let top = 1.0 + (BURST_MAX - 1.0) * (1.0 - share);
                     left = (1.0 + unit(now) * top).floor().clamp(1.0, BURST_MAX) as u32;
                     n = left;
                 }
                 left -= 1;
-                let v = if left > 0 {
+                let v = if click {
+                    clicked = true;
+                    t.max(CLICK_SECONDS * jitter(now, JITTER))
+                } else if left > 0 {
                     // inside the burst: near the stock interval, a little uneven
                     t * jitter(now, JITTER * 0.5)
                 } else {
@@ -526,6 +564,12 @@ pub unsafe fn tick(ship: usize) {
         }
     }
     drop(g);
+    if clicked {
+        CLICKS.fetch_add(1, Ordering::Relaxed);
+        if !FIRST_CLICK.swap(true, Ordering::Relaxed) {
+            log::info!("hf_elite_pilots: AK-100 click: first click by click volley of an ally ({ship:#x}), one round per gun");
+        }
+    }
     if dump && !dump_loaded && friend.is_none() {
         dump_done(ship);
     }
@@ -556,10 +600,12 @@ pub unsafe fn tick(ship: usize) {
                 m.insert(ship, now);
                 let d = target_distance(ship);
                 log::info!(
-                    "hf_elite_pilots: AK-100 fire control {ship:#x}: target {d:.0} u, interval x{:.2} ({stretched} gun(s)), {held} holding the reserve | volleys {} with {} more gun(s) joined (all allies, total)",
+                    "hf_elite_pilots: AK-100 fire control {ship:#x}: target {d:.0} u, interval x{:.2} ({stretched} gun(s)), {held} holding the reserve{} | volleys {} with {} more gun(s) joined, clicks {} (all allies, total)",
                     factor.unwrap_or(1.0),
+                    if click { " | click" } else { "" },
                     VOLLEY_COUNT.load(Ordering::Relaxed),
-                    VOLLEY_JOINED.load(Ordering::Relaxed)
+                    VOLLEY_JOINED.load(Ordering::Relaxed),
+                    CLICKS.load(Ordering::Relaxed)
                 );
             }
         }

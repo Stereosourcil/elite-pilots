@@ -102,6 +102,14 @@ const OFF_B2_VEL_Y: usize = 0x44;
 const B2_TO_GAME: f32 = 20.0;
 /// Slower bodies with the bullet flag (spent, falling) are not worth dodging.
 const MIN_SHELL_SPEED: f32 = 150.0;
+/// v1.33.0: a rocket (a bullet body fired by an enemy carrying rocket launchers, foes.rs) counts from this speed: the
+/// RSZO 220's rockets leave at 150 u/s (the game's ammo table), under MIN_SHELL_SPEED.
+const MIN_ROCKET_SPEED: f32 = 40.0;
+/// v1.33.0: a rocket is sidestepped (rule 4.) from this many seconds before its closest approach (shells:
+/// shell_dodge_horizon), with the ship's own velocity in the path (a slow rocket meets the ship where it will be).
+const ROCKET_HORIZON: f32 = 4.0;
+/// v1.33.0: rocket bodies already logged (ROCKET line, debug_log).
+static ROCKETS_SEEN: Mutex<Option<HashMap<usize, f64>>> = Mutex::new(None);
 /// Outside a retreat, caution never pushes the ship further than this share of its own weapon reach.
 const FIRING_SHARE: f32 = 0.85;
 /// While falling back, every enemy closer than this pushes the ship away.
@@ -254,6 +262,37 @@ const MBEAM_SALVO_GAP: f64 = 0.5;
 /// edge blocks it (why "too late to turn").
 const MBEAM_TURN_DECEL: f32 = 110.0;
 const MBEAM_TURN_MARGIN: f32 = 0.5;
+/// v1.32.0, SHELLTAP (Stereosourcil, 17/12: "pendant la glissade, quand je sens que les obus vont me toucher, j'ajuste
+/// toujours en faisant des petits coups de boost"). His real games 12-17/12: with an enemy shell passing within 100 u in
+/// the next 0.5 s he boosts 25 % of the time (allies 14 %), 54 % of those across the shell line with his slide. An
+/// enemy shell whose path relative to the ship (own velocity included) passes within radius + SHELL_TAP_MARGIN in the
+/// next SHELL_TAP_SECONDS: a SHELL_TAP_BOOST_SECONDS boost (boost::tap), course across the shell line toward the side
+/// the ship will pass on (its slide), at most every SHELL_TAP_GAP. Not with a locked missile within MBEAM_SECONDS.
+static SHELL_TAP: AtomicBool = AtomicBool::new(true);
+const SHELL_TAP_SECONDS: f32 = 0.5;
+const SHELL_TAP_MARGIN: f32 = 100.0;
+const SHELL_TAP_BOOST_SECONDS: f64 = 0.3;
+/// v1.33.0: under MBEAM, a shell tap only when the beam course is at least this aligned (cosine) with the side the
+/// ship should pass on (the boost then carries it across the shell's line; never a reversal of the beam).
+const MBEAM_TAP_COS: f32 = 0.3;
+/// v1.34.0, MBEAM hold (Stereosourcil, 18:37 log, A2 hit by a salvo's 2nd missile at 49.86 s: the beam turned 45 deg
+/// in its last second following the missile's line of sight and A2 fell from 152 to 50 u/s): a ship already crossing
+/// the missile's line at this speed (u/s) toward the beam side keeps flying straight along its velocity at full power.
+const MBEAM_HOLD_ACROSS: f32 = 100.0;
+/// v1.35.1 (Stereosourcil's correction, 19:00 log combat 1 +11.0 s, A1: "missile verouillé très proche, danger soudain,
+/// partir en travers en larguant des flares"): MBEAM took the left ("slide" at -3 u/s) toward the wall, then the 1.31.1
+/// curve bent it down toward the missile coming from below (61 deg from it); his course was the other side, right
+/// and up. Under this slide (u/s) the side is the one with more room (dodge_room_along, MBEAM_ROOM_GAP u more), else
+/// the one away from the missile's height.
+const MBEAM_SLIDE_MIN: f32 = 40.0;
+const MBEAM_ROOM_GAP: f32 = 150.0;
+/// v1.35.1: the curve never closes on the missile by more than this (sine, about 12 deg).
+const MBEAM_CURVE_CLOSING: f32 = 0.2;
+/// v1.34.0: per ship, (missile body, last tick held, hold start, across speed at the start), for the MBEAM hold lines.
+static MBEAM_HOLDS: Mutex<Option<HashMap<usize, (usize, f64, f64, f32)>>> = Mutex::new(None);
+const SHELL_TAP_GAP: f64 = 0.3;
+/// Per ship: (tap until, next tap allowed, course x, y, shell line x, y, across speed at the start).
+static SHELL_TAPS: Mutex<Option<HashMap<usize, (f64, f64, f32, f32, f32, f32, f32)>>> = Mutex::new(None);
 /// v1.31.1 (Stereosourcil's correction, 17/12 17:35 log combat 3 +8.7 s: "il se dirige proche d'un ennemi"): a side is
 /// blocked when the ship's path that way (own velocity + MBEAM_TURN_DECEL across, every 0.25 s up to
 /// MBEAM_FOE_PATH_SECONDS) comes within MBEAM_FOE_CLEAR of an enemy and closer than it is now (by MBEAM_FOE_CLOSER).
@@ -564,6 +603,34 @@ const STRAY_MARGIN: f32 = 150.0;
 /// and fly on straight; the allies forgot them at once (one turned and boosted along the missile's line after it
 /// let go 191 u away: -17 %). The stray rule above never saw them either: the side flag it tested is 0 on missiles.
 const MISSILE_MEMORY_SECONDS: f64 = 2.0;
+/// v1.35.2: a missile not locked on the ship: under this offset (u) from its path the side follows the slide.
+const STRAY_SIDE_MIN: f32 = 10.0;
+/// v1.35.3: a friendly missile is dodged like a stray, except the ship's own launch of the last this many seconds while
+/// it is within ALLIED_MISSILE_OWN_DISTANCE u.
+const ALLIED_MISSILE_OWN_SECONDS: f64 = 0.5;
+const ALLIED_MISSILE_OWN_DISTANCE: f32 = 300.0;
+/// v1.35.2: last side reason logged per (ship, missile body).
+static STRAY_SIDES: Mutex<Option<HashMap<(usize, usize), &'static str>>> = Mutex::new(None);
+
+/// v1.35.2: logs the side taken for a missile not locked on the ship, once per reason change (debug_log).
+fn note_stray_side(creature: usize, body: usize, why: &'static str, now_off: f32, pred: f32, t: f32, allied: bool) {
+    if !DEBUG_LOG.load(Ordering::Relaxed) {
+        return;
+    }
+    let Ok(mut g) = STRAY_SIDES.try_lock() else {
+        return;
+    };
+    let m = g.get_or_insert_with(HashMap::new);
+    if m.len() > 256 {
+        m.clear();
+    }
+    if m.get(&(creature, body)) == Some(&why) {
+        return;
+    }
+    m.insert((creature, body), why);
+    let now = unsafe { read::<f64>(CLOCK) };
+    log::info!("hf_elite_pilots: STRAY {creature:#x} t {now:.2} | missile {body:#x} in {t:.2} s | offset {now_off:+.0} u, at impact {pred:+.0} u | {why}{}", if allied { " | allied missile" } else { "" });
+}
 /// Below this (y > -150) the ship is pushed back up, at full strength LOW_DEPTH further down (-300 before v0.32;
 /// lower now, missile room below makes up for it).
 const LOW_FLOOR_Y: f32 = -150.0;
@@ -845,6 +912,8 @@ struct Config {
     /// (aimfix.rs). Default true.
     aim_learning: bool,
     /// v1.31.0: the largest share of the mean miss corrected (0..1). Default 0.8.
+    /// v1.32.0: short boosts across a shell about to pass through the ship (SHELLTAP). Default true.
+    shell_tap: bool,
     aim_learning_max: f32,
     /// v1.31.0: once a shell hit the target within this distance (u), the AK-100 / D-80 guns empty their magazines at
     /// the stock rate (firecontrol.rs). 0 = off. Default 1000.
@@ -903,6 +972,8 @@ struct Config {
     /// v1.28.4: picture file (PNG, relative to the game folder) shown on the Artillerie button instead of
     /// sprite_artillery; empty or missing = sprite_artillery.
     sprite_artillery_file: String,
+    /// v1.36.0: the same for the Standard button (instead of sprite_standard).
+    sprite_standard_file: String,
     /// Moves the buttons on the planning screen (screen units, y grows downward).
     button_offset_x: f32,
     button_offset_y: f32,
@@ -982,6 +1053,7 @@ impl Default for Config {
             flare_dodge_speed: 100.0,
             aim_learning: true,
             aim_learning_max: 0.8,
+            shell_tap: true,
             dump_on_hit_range: 1000.0,
             reload_keep_away: true,
             hold_fire_friends: true,
@@ -1010,6 +1082,7 @@ impl Default for Config {
             sprite_standard: "order_unset".into(),
             sprite_artillery: "order_bombing_on".into(),
             sprite_artillery_file: "Modloader\\config\\elite_pilots_artillery.png".into(),
+            sprite_standard_file: "Modloader\\config\\elite_pilots_standard.png".into(),
             button_offset_x: 0.0,
             button_offset_y: 0.0,
             require_hf_ai: false,
@@ -1180,8 +1253,8 @@ unsafe extern "C" fn on_steer(creature: usize) {
         log::error!("hf_elite_pilots: a panic was caught in the launch watch and ignored");
     }
     // v1.9.0: missiles kept for armoured targets (the launch check comes later in the same AiShipTick)
-    if missiles::enabled()
-        && allied_ai(creature)
+    // v1.35.3: always (the friend-in-the-line hold), the armour / speed rules only when configured
+    if allied_ai(creature)
         && catch_unwind(AssertUnwindSafe(|| missiles::tick(creature, read::<f64>(CLOCK)))).is_err()
         && !LOGGED_PANIC.swap(true, Ordering::Relaxed)
     {
@@ -1459,9 +1532,32 @@ struct Shells {
     /// v1.27.2: the ship that fired each shell of `list` (same index; 0 = unknown). Body_InitializeCannonShell
     /// 0x140052a80 links the firing creature as the shell's owner (Node +0xb8).
     owners: Vec<usize>,
+    /// v1.33.0: whether each shell of `list` is a rocket (same index).
+    rockets: Vec<bool>,
 }
 static SHELLS: Mutex<Shells> =
-    Mutex::new(Shells { next_scan: 0.0, last_scan: 0.0, list: Vec::new(), owners: Vec::new() });
+    Mutex::new(Shells { next_scan: 0.0, last_scan: 0.0, list: Vec::new(), owners: Vec::new(), rockets: Vec::new() });
+
+/// v1.33.0: logs each rocket once (ROCKET, debug_log): its launcher, speed and the nearest allied AI ship.
+unsafe fn note_rocket(body: usize, owner: usize, x: f32, y: f32, vx: f32, vy: f32, now: f64) {
+    if !DEBUG_LOG.load(Ordering::Relaxed) {
+        return;
+    }
+    let Ok(mut g) = ROCKETS_SEEN.try_lock() else { return };
+    let m = g.get_or_insert_with(HashMap::new);
+    if m.len() > 256 {
+        m.retain(|_, t| (now - *t).abs() < 30.0);
+    }
+    if m.contains_key(&body) {
+        m.insert(body, now);
+        return;
+    }
+    m.insert(body, now);
+    log::info!(
+        "hf_elite_pilots: ROCKET t {now:.2} | from {owner:#x} | at {x:.0} {y:.0} v {vx:+.0} {vy:+.0} ({:.0} u/s)",
+        vx.hypot(vy)
+    );
+}
 
 /// Every body FireShell created (`bullet` flag) whose firing side is hostile to the player's (alignment < 0), with
 /// its Box2D velocity (stored x 0.05, as Body_SetLinearVelocity writes it).
@@ -1476,6 +1572,7 @@ unsafe fn refresh_shells(shells: &mut Shells, now: f64) {
     shells.last_scan = now;
     shells.list.clear();
     shells.owners.clear();
+    shells.rockets.clear();
     let (mut speed_sum, mut speed_n) = (0.0f32, 0u32);
     let count = read::<u32>(BODY_COUNT) as usize;
     for index in 0..count.min(MAX_BODIES) {
@@ -1492,12 +1589,27 @@ unsafe fn refresh_shells(shells: &mut Shells, now: f64) {
         }
         let (vx, vy) = (read::<f32>(b2 + OFF_B2_VEL_X) * B2_TO_GAME, read::<f32>(b2 + OFF_B2_VEL_Y) * B2_TO_GAME);
         let (x, y) = (read::<f32>(body + OFF_BODY_POS_X), read::<f32>(body + OFF_BODY_POS_Y));
-        if x.is_finite() && y.is_finite() && vx.is_finite() && vy.is_finite() && vx.hypot(vy) > MIN_SHELL_SPEED {
+        if !(x.is_finite() && y.is_finite() && vx.is_finite() && vy.is_finite()) {
+            continue;
+        }
+        let speed = vx.hypot(vy);
+        let owner = read::<usize>(body + OFF_NODE_OWNER);
+        let owner = if live_ship(owner) { owner } else { 0 };
+        // v1.33.0: a slow bullet from a ship carrying rocket launchers is one of its rockets
+        let rocket = owner != 0 && speed > MIN_ROCKET_SPEED && foes::info(owner, now).rockets && {
+            let ov = body_velocity(owner).unwrap_or((0.0, 0.0));
+            (vx - ov.0).hypot(vy - ov.1) > MIN_ROCKET_SPEED
+        };
+        if speed > MIN_SHELL_SPEED || rocket {
             shells.list.push((x, y, vx, vy));
-            let owner = read::<usize>(body + OFF_NODE_OWNER);
-            shells.owners.push(if live_ship(owner) { owner } else { 0 });
-            speed_sum += vx.hypot(vy);
-            speed_n += 1;
+            shells.owners.push(owner);
+            shells.rockets.push(rocket);
+            if rocket {
+                note_rocket(body, owner, x, y, vx, vy, now);
+            } else {
+                speed_sum += speed;
+                speed_n += 1;
+            }
             if shells.list.len() >= 1024 {
                 break;
             }
@@ -1942,6 +2054,29 @@ static FLARE_VOLLEY: AtomicU32 = AtomicU32::new(8);
 static FLARE_DODGE_SPEED: AtomicU32 = AtomicU32::new(0x42c8_0000); // 100.0
 /// v1.30.0: per ship, (end of the volley's missiles on the game clock, flares fired, flares wanted).
 static FLARE_VOLLEYS: Mutex<Option<HashMap<usize, (f64, u32, u32)>>> = Mutex::new(None);
+/// v1.35.0, SALVO (Stereosourcil's correction, 18:37 log combat 1 +76.8 s, A1 under 3 missiles 100-250 u apart: "booster
+/// dans la direction que j'ai choisi. 3 missiles certes, mais ils sont proches, il aurait esquivé les 3 en même temps.
+/// Pour être encore plus sûr, quelques flares"). A1 fled down-left along its slide into the missiles' height band and
+/// was hit (100 -> 69 %); his course went up, square across their common heading, on the side of their mean line A1
+/// was already on (about 140 u). Locked missiles due within SALVO_HORIZON s, at least SALVO_MIN of them, all within
+/// SALVO_SPREAD u of the soonest one and SALVO_HEADING_DEG of its heading, the soonest due within SALVO_START s: course
+/// square to their mean heading, side = where the ship is from their mean line (SALVO_OFFSET_MIN u; closer: its slide),
+/// never into an edge / the ground or toward an enemy within SALVO_FOE_DISTANCE (other side then), one boost even if
+/// it reverses, SALVO_FLARES flares. The direction is kept until the group has passed.
+const SALVO_HORIZON: f32 = 3.0;
+const SALVO_MIN: usize = 2;
+const SALVO_SPREAD: f32 = 350.0;
+const SALVO_HEADING_DEG: f32 = 30.0;
+const SALVO_START: f32 = 2.0;
+const SALVO_OFFSET_MIN: f32 = 30.0;
+const SALVO_FOE_DISTANCE: f32 = 600.0;
+const SALVO_FOE_COS: f32 = 0.7;
+const SALVO_BOOST_SECONDS: f64 = 1.0;
+/// Highest engine temperature the salvo boost starts from (the shot boost: 260; it stops at 320 either way).
+const SALVO_BOOST_MAX_START: f32 = 300.0;
+const SALVO_FLARES: u32 = 3;
+/// Per ship: (until, course x, y, last tick).
+static SALVOS: Mutex<Option<HashMap<usize, (f64, f32, f32, f64)>>> = Mutex::new(None);
 /// v1.16.3 (Stereosourcil, 01:08 log combat 4: A2 fell from 164 to 87 u/s turning 5 times in 1.3 s just as 22 shells and 3
 /// missiles came, then hit engines locked it at 30-80 u/s for 9 s under 3 guns: "il doit pas attendre d'être touché
 /// avant de prendre de la vitesse"): a sprint as soon as a missile is locked within THREAT_SPRINT_MISSILE_SECONDS or
@@ -1957,6 +2092,10 @@ const THREAT_TURN_SECONDS: f32 = 0.5;
 static MENG_LAST: Mutex<Option<HashMap<usize, (f64, f32, f32)>>> = Mutex::new(None);
 const MENG_SECONDS: f64 = 0.1;
 /// Per ship: (clock, final course x, y) of the last tick, for the threat-sprint turn limit.
+/// v1.33.0 (CTRACE): each allied ship's last final course (clock, x, y), to log the stages of a sharp reversal.
+static CTRACE_LAST: Mutex<Option<HashMap<usize, (f64, f32, f32)>>> = Mutex::new(None);
+/// v1.33.0: a final course turned more than this (cosine) from the previous tick's is traced (CTRACE, debug_log).
+const CTRACE_COS: f32 = -0.3;
 static THREAT_COURSE: Mutex<Option<HashMap<usize, (f64, f32, f32)>>> = Mutex::new(None);
 /// v1.5 (MKEEP / MBEND), one missile, from 309 ally missiles: 1.5 s before it arrived, a ship already crossing its path
 /// that kept its heading was hit 1.7 % of the time, 10.5 % when the dodge turned it; moving along the path or toward
@@ -2743,6 +2882,8 @@ unsafe fn artillery_steer(creature: usize) {
                             && shot_in <= anticipate::LEAD
                             && (read::<usize>(other + OFF_TARGET) == creature || across.abs() < ANTICIPATE_ACROSS || behind_friend)
                             && shots.len() < 16
+                            // v1.33.0: rocket launchers are dodged once their rockets fly (rule 4., ROCKET_HORIZON)
+                            && !foes::info(other, read::<f64>(CLOCK)).rockets_only
                         {
                             shots.push(anticipate::Shot { gun: other, ux, uy, tau: shot_in, flight, along });
                         } else if anticipate::enabled()
@@ -2952,7 +3093,17 @@ unsafe fn artillery_steer(creature: usize) {
                     let body = missiles.bodies.get(k).copied().unwrap_or(0);
                     let memory = if body != 0 { missiles.recent.iter().find(|e| e.0 == body).map(|e| e.1) } else { None };
                     let speed2 = vx * vx + vy * vy;
-                    if !(enemy || memory.is_some()) || !(speed2 > 1.0) || !d.is_finite() {
+                    // v1.35.3: a friendly missile too (an ally was hit by another ally's missile, 18/12 17:14 log),
+                    // except this ship's own just launched (ALLIED_MISSILE_OWN_SECONDS)
+                    let allied = !enemy && memory.is_none();
+                    if allied && d < ALLIED_MISSILE_OWN_DISTANCE && missiles::recent_launch(creature, now, ALLIED_MISSILE_OWN_SECONDS).is_some() {
+                        continue;
+                    }
+                    // only ship missiles flying at an enemy ship (not interceptors chasing a missile)
+                    if allied && !(live_ship(target) && read::<f32>(target + OFF_SIDE) < 0.0) {
+                        continue;
+                    }
+                    if !(speed2 > 1.0) || !d.is_finite() {
                         continue;
                     }
                     let t = (dx * vx + dy * vy) / speed2;
@@ -3006,7 +3157,39 @@ unsafe fn artillery_steer(creature: usize) {
                 // v1.21.3 (Stereosourcil's correction, 18:15 log combat 2 +8.4 s: A2 43 u left of a straight missile's path,
                 // sliding right at 71 u/s, broke left, stopped at 6 u/s and was hit 2 s later): the side where the
                 // ship will be at impact, its own slide included (up to MISSILE_SIDE_LOOKAHEAD_MAX s).
-                let (mut nx, mut ny) = if speed > 50.0 {
+                // v1.35.2 (Stereosourcil, 18/12 17:04 log, A2 0x41d818e0 destroyed at 8.2 s by a missile locked on the
+                // player: 75 u on one side of its path, the impact-point side fell on the path, roomy_normal took the
+                // far side and A2 crossed right in front of it). A missile not locked on this ship flies straight:
+                // dodge to the side the ship is on now; cross only when already clear by the stray margin at impact.
+                let unlocked_side = if !locked && speed > 50.0 {
+                    let (ux, uy) = (vx / speed, vy / speed);
+                    let now_off = ux * dy - uy * dx;
+                    let ahead = time_to_hit.clamp(0.0, MISSILE_SIDE_LOOKAHEAD_MAX);
+                    let pred = if m_vx.is_finite() && m_vy.is_finite() { ux * (dy + m_vy * ahead) - uy * (dx + m_vx * ahead) } else { now_off };
+                    let slide = if m_vx.is_finite() && m_vy.is_finite() { ux * m_vy - uy * m_vx } else { 0.0 };
+                    let clear = radius * 0.5 + STRAY_MARGIN;
+                    let (sign, why) = if pred.signum() != now_off.signum() && pred.abs() >= clear {
+                        (pred.signum(), "crossed clear")
+                    } else if now_off.abs() >= STRAY_SIDE_MIN {
+                        (now_off.signum(), "own side")
+                    } else if slide.abs() >= 1.0 {
+                        (slide.signum(), "slide")
+                    } else {
+                        (0.0, "room")
+                    };
+                    let allied = !enemy && !missiles.recent.iter().any(|e| e.0 == missiles.bodies.get(k).copied().unwrap_or(0));
+                    note_stray_side(creature, missiles.bodies.get(k).copied().unwrap_or(0), why, now_off, pred, time_to_hit, allied);
+                    Some((ux, uy, sign))
+                } else {
+                    None
+                };
+                let (mut nx, mut ny) = if let Some((ux, uy, sign)) = unlocked_side {
+                    if sign != 0.0 {
+                        (-uy * sign, ux * sign)
+                    } else {
+                        roomy_normal(ux, uy, sy)
+                    }
+                } else if speed > 50.0 {
                     let (ux, uy) = (vx / speed, vy / speed);
                     let ahead = time_to_hit.clamp(0.0, MISSILE_SIDE_LOOKAHEAD_MAX);
                     let side = if m_vx.is_finite() && m_vy.is_finite() {
@@ -3023,9 +3206,18 @@ unsafe fn artillery_steer(creature: usize) {
                 } else {
                     roomy_normal(dx / d, dy / d, sy)
                 };
+                // v1.35.2: a side kept against a straight missile is never flipped across its path below; into the
+                // ground or the ceiling it only loses its vertical part (with some sideways part left).
+                let keep_side = unlocked_side.is_some_and(|u| u.2 != 0.0);
+                if keep_side {
+                    if ((sy > -500.0 && ny > 0.0) || ((sy < CEILING_Y || early_ly < MISSILE_UP_LIMIT_Y) && ny < -0.2)) && nx.abs() >= 0.3 {
+                        (nx, ny) = (nx.signum(), 0.0);
+                    }
+                }
                 // Never toward the launchers (v0.42): while the missile still flies roughly at the ship, a break that
                 // leads toward the enemy group takes the other side of its path (as perpendicular, as good).
-                if let Some((gx_, gy_)) = gap_dir {
+                if keep_side {
+                } else if let Some((gx_, gy_)) = gap_dir {
                     // surrounded: break on the side of the way out (v0.50)
                     if nx * gx_ + ny * gy_ < 0.0 {
                         (nx, ny) = (-nx, -ny);
@@ -3042,12 +3234,13 @@ unsafe fn artillery_steer(creature: usize) {
                     }
                 }
                 // never break into the ground or the ceiling (v0.69: upward, from where the climb will take it)
-                if (sy > -500.0 && ny > 0.0) || ((sy < CEILING_Y || early_ly < MISSILE_UP_LIMIT_Y) && ny < -0.2) {
+                if keep_side {
+                } else if (sy > -500.0 && ny > 0.0) || ((sy < CEILING_Y || early_ly < MISSILE_UP_LIMIT_Y) && ny < -0.2) {
                     (nx, ny) = (-nx, -ny);
                 }
                 // v0.72: not toward a wall: with little room on that side and much more on the other, cross over
                 // while the missile is still far enough (an ally broke toward the side wall at 400 units, stopped)
-                if time_to_hit >= MISSILE_CROSS_SECONDS {
+                if time_to_hit >= MISSILE_CROSS_SECONDS && !keep_side {
                     let here = room_along(sx, sy, nx, ny);
                     if here < MISSILE_SIDE_MIN_ROOM && room_along(sx, sy, -nx, -ny) > 2.0 * here.max(1.0) {
                         (nx, ny) = (-nx, -ny);
@@ -3057,7 +3250,7 @@ unsafe fn artillery_steer(creature: usize) {
                 // moves to (the player's way: at speed and across, never a reversal; the allies broke the other way at
                 // 1 s and stood still), unless that side leads to the enemy group or into a wall, the ground or high up
                 // v0.94: off (MISSILE_MOTION_SIDE): taking the side the ship moves to crosses the missile's path
-                if MISSILE_MOTION_SIDE && time_to_hit < MISSILE_HOLD_SECONDS && m_speed.is_finite() && m_speed >= BREAK_MOTION_SPEED && nx * m_vx + ny * m_vy < 0.0 {
+                if MISSILE_MOTION_SIDE && !keep_side && time_to_hit < MISSILE_HOLD_SECONDS && m_speed.is_finite() && m_speed >= BREAK_MOTION_SPEED && nx * m_vx + ny * m_vy < 0.0 {
                     let (cx, cy) = (-nx, -ny);
                     let toward = foes_mid.0.is_finite() && {
                         let (gx_, gy_) = (foes_mid.0 - sx, foes_mid.1 - sy);
@@ -3120,10 +3313,18 @@ unsafe fn artillery_steer(creature: usize) {
             // the shells that will hit: (unit velocity, strength, side out of the line)
             let mut hits: Vec<(f32, f32, f32, f32, f32, f32)> = Vec::new();
             let recross_on = anticipate::recross_on();
+            // v1.33.0: rockets are slow: their path is taken relative to the ship's own motion
+            let own_v = body_velocity(creature).unwrap_or((0.0, 0.0));
             for (si, &(x, y, vx, vy)) in shells.list.iter().enumerate() {
+                let rocket = shells.rockets.get(si).copied().unwrap_or(false);
                 let (rx, ry) = (sx - x, sy - y);
+                let (vx, vy) = if rocket { (vx - own_v.0, vy - own_v.1) } else { (vx, vy) };
                 let speed2 = vx * vx + vy * vy;
+                if !(speed2 > 1.0) {
+                    continue;
+                }
                 let t = (rx * vx + ry * vy) / speed2; // seconds to the closest approach
+                let horizon = if rocket { ROCKET_HORIZON.max(horizon) } else { horizon };
                 if !(t > 0.0 && t < horizon) {
                     continue;
                 }
@@ -4173,6 +4374,10 @@ unsafe fn artillery_steer(creature: usize) {
             py += cly;
         }
     }
+    // v1.33.0, CTRACE: the course after each stage that can turn it, logged when it reverses (Stereosourcil, 18:05 log
+    // combat 2 t 55.66: A1 turned left toward the missile against its own push, rule not identified).
+    let mut ctrace: Vec<(&'static str, f32, f32)> = Vec::with_capacity(20);
+    ctrace.push(("pushes", px, py));
     // 30. Beam (v0.68): a locked missile still more than BEAM_SECONDS away: the part of the course along its flight
     // axis (fleeing ahead of it, or heading into it) is turned across it, on the side with the most room (an enemy
     // group on a side costs it BEAM_FOES_PENALTY). A missile that has to turn loses speed and misses more often.
@@ -4240,6 +4445,7 @@ unsafe fn artillery_steer(creature: usize) {
             }
         }
     }
+    ctrace.push(("beam30", px, py));
     // Near the ceiling, never push further up.
     if ly < CEILING_Y && py < 0.0 {
         py = 0.0;
@@ -5016,6 +5222,8 @@ unsafe fn artillery_steer(creature: usize) {
     px *= scale;
     py *= scale;
     let (mut nx, mut ny) = (vx + px, vy + py);
+    ctrace.push(("stock", vx, vy));
+    ctrace.push(("sum", nx, ny));
     // 31. Momentum (v0.69) and 32. turn, don't brake (v0.69), on the final course (stock steering included).
     let mut elan = false;
     let mut turned = false;
@@ -5086,6 +5294,7 @@ unsafe fn artillery_steer(creature: usize) {
             }
         }
     }
+    ctrace.push(("turn", nx, ny));
     // 34. Approach (v0.89): aimed at by two or more near the enemy group, never a course straight at it (two allies
     // dived 6-10 s at three shooters and lost a third of their parts to one shot): 60 degrees off it instead, on the
     // side the ship already slides to (or the roomier one).
@@ -5121,6 +5330,7 @@ unsafe fn artillery_steer(creature: usize) {
             }
         }
     }
+    ctrace.push(("approach", nx, ny));
     // 33. Crowd boost (v0.88): aimed at by three or more and already going the way the course leads: boost along.
     // v0.95 (FAST_BOOST_MAX_SPEED): also aimed at by one or with shells coming, below FAST_BOOST_MAX_SPEED, never
     // toward the enemy group
@@ -5149,6 +5359,7 @@ unsafe fn artillery_steer(creature: usize) {
     if DEBUG_LOG.load(Ordering::Relaxed) {
         watch_enemy_guns(&enemy_ships, now_clock as f64);
     }
+    ctrace.push(("crowd", nx, ny));
     // 49. v1.17.0, STRIKE (see STRIKE_RANGE); v1.26.0: straight at the nearest enemy while its guns look elsewhere
     // (see STRIKE_START_DEG).
     let mut strike_on = false;
@@ -5282,6 +5493,7 @@ unsafe fn artillery_steer(creature: usize) {
             }
         }
     }
+    ctrace.push(("strike", nx, ny));
     // 50. v1.17.2, ISOLATED: idle, toward an enemy; v1.30.0: the one with the least exposed path (see ISOLATED_SAMPLES).
     let mut isolated_on = false;
     {
@@ -5369,6 +5581,7 @@ unsafe fn artillery_steer(creature: usize) {
             }
         }
     }
+    ctrace.push(("isolated", nx, ny));
     // 52. v1.22.0 (target.rs, Stereosourcil: "il faut que l'allié cible l'ennemi le plus proche"): target = nearest enemy
     if !leaving && allied_ai(creature) {
         if let Some(line) = target::nearest(creature, sx, sy, &enemy_ships, read::<f64>(CLOCK)) {
@@ -5377,6 +5590,100 @@ unsafe fn artillery_steer(creature: usize) {
             }
         }
     }
+    ctrace.push(("target", nx, ny));
+    // 54. v1.32.0, SHELLTAP (see SHELL_TAP_SECONDS): small boosts across a shell about to pass through the ship.
+    let mut shell_tap = false;
+    let missile_soon = msoon.is_some_and(|m| m.5.is_finite() && m.5 < MBEAM_SECONDS);
+    // v1.33.0: under a missile (MBEAM) the shell about to hit is kept for MBEAM: (miss, seconds, side x, y)
+    let mut beam_shell: Option<(f32, f32, f32, f32)> = None;
+    if SHELL_TAP.load(Ordering::Relaxed) && dodges && !leaving && vel_x.is_finite() && vel_y.is_finite() {
+        let now_t = read::<f64>(CLOCK);
+        let lane = radius + SHELL_TAP_MARGIN;
+        // the most dangerous shell: (relative miss, seconds, side x, y, line x, y)
+        let mut worst: Option<(f32, f32, f32, f32, f32, f32)> = None;
+        if let Ok(shells) = SHELLS.try_lock() {
+            for &(x, y, vx, vy) in shells.list.iter() {
+                let (rx, ry) = (sx - x, sy - y);
+                let (wx, wy) = (vx - vel_x, vy - vel_y);
+                let w2 = wx * wx + wy * wy;
+                if !(w2 > 1.0) {
+                    continue;
+                }
+                let t = (rx * wx + ry * wy) / w2;
+                if !(t > 0.0 && t < SHELL_TAP_SECONDS) {
+                    continue;
+                }
+                let (cx, cy) = (rx - wx * t, ry - wy * t);
+                let miss = cx.hypot(cy);
+                if !(miss < lane) || worst.is_some_and(|w| w.0 <= miss) {
+                    continue;
+                }
+                let v = vx.hypot(vy).max(1.0);
+                let (lx, ly) = (vx / v, vy / v);
+                // the side the ship passes on; dead centre: its slide across the line
+                let (mut dx, mut dy) = (-ly, lx);
+                let side = if miss > 1.0 { cx * dx + cy * dy } else { vel_x * dx + vel_y * dy };
+                if side < 0.0 {
+                    (dx, dy) = (-dx, -dy);
+                }
+                worst = Some((miss, t, dx, dy, lx, ly));
+            }
+        }
+        if let Ok(mut g) = SHELL_TAPS.try_lock() {
+            let m = g.get_or_insert_with(HashMap::new);
+            if m.len() > 64 {
+                m.retain(|_, e| (now_t - e.1).abs() < 10.0);
+            }
+            let e = m.get(&creature).copied().filter(|e| now_t >= e.0 - 10.0 && now_t - e.1 < 10.0);
+            if let Some((until, next, cx, cy, lx, ly, v0)) = e {
+                if now_t < until {
+                    shell_tap = true;
+                    let n = nx.hypot(ny);
+                    let n = if n.is_finite() && n > 1.0e-3 { n } else { 1.0 };
+                    nx = cx * n;
+                    ny = cy * n;
+                } else if until > 0.0 {
+                    if DEBUG_LOG.load(Ordering::Relaxed) {
+                        let v1 = vel_x * cx + vel_y * cy;
+                        log::info!(
+                            "hf_elite_pilots: SHELLTAP end {creature:#x} t {now_t:.2} | across {v0:+.0} -> {v1:+.0} u/s (line {lx:+.2} {ly:+.2})"
+                        );
+                    }
+                    m.insert(creature, (0.0, next, cx, cy, lx, ly, v0));
+                }
+            }
+            let next_ok = e.map_or(true, |e| now_t >= e.1);
+            if missile_soon {
+                // v1.33.0: MBEAM owns the course; it taps along its beam (see MBEAM_TAP_COS)
+                if next_ok {
+                    beam_shell = worst.map(|w| (w.0, w.1, w.2, w.3));
+                }
+            } else if !shell_tap && next_ok {
+                if let Some((miss, t, dx, dy, lx, ly)) = worst {
+                    let (dx, dy) = if anti_bad(dx, dy) && !anti_bad(-dx, -dy) && miss < radius * 0.5 { (-dx, -dy) } else { (dx, dy) };
+                    if !anti_bad(dx, dy) && boost::tap(creature, now_t, SHELL_TAP_BOOST_SECONDS) {
+                        boost::full_power(creature, now_t, SHELL_TAP_BOOST_SECONDS);
+                        let v0 = vel_x * dx + vel_y * dy;
+                        m.insert(
+                            creature,
+                            (now_t + SHELL_TAP_BOOST_SECONDS, now_t + SHELL_TAP_BOOST_SECONDS + SHELL_TAP_GAP, dx, dy, lx, ly, v0),
+                        );
+                        let n = nx.hypot(ny);
+                        let n = if n.is_finite() && n > 1.0e-3 { n } else { 1.0 };
+                        nx = dx * n;
+                        ny = dy * n;
+                        shell_tap = true;
+                        if DEBUG_LOG.load(Ordering::Relaxed) {
+                            log::info!(
+                                "hf_elite_pilots: SHELLTAP {creature:#x} t {now_t:.2} | shell in {t:.2} s, miss {miss:.0} u (lane {lane:.0}) | across {v0:+.0} u/s, side {dx:+.2} {dy:+.2}"
+                            );
+                        }
+                    }
+                }
+            }
+        }
+    }
+    ctrace.push(("shelltap", nx, ny));
     // 48. v1.14.3, MBEAM (see MBEAM_SECONDS): square across the soonest locked missile's line, Stereosourcil's way.
     let mut mbeam = false;
     if MISSILE_BEAM.load(Ordering::Relaxed) && dodges && !leaving {
@@ -5443,6 +5750,17 @@ unsafe fn artillery_steer(creature: usize) {
                     } else if py1.abs() >= MBEAM_UP_MIN {
                         side = if py1 < 0.0 { 1.0 } else { -1.0 };
                         why = Some("up");
+                    } else if slide.abs() < MBEAM_SLIDE_MIN {
+                        // v1.35.1: no real slide: the side with more room, else away from the missile's height
+                        let (r1, r2) = (dodge_room_along(sx, sy, px1, py1), dodge_room_along(sx, sy, -px1, -py1));
+                        if (r1 - r2).abs() >= MBEAM_ROOM_GAP {
+                            side = if r1 > r2 { 1.0 } else { -1.0 };
+                            why = Some("more room");
+                        } else {
+                            // y grows downward: uy > 0 = the missile is above the ship
+                            side = if py1 * uy > 0.0 { 1.0 } else { -1.0 };
+                            why = Some("away from its height");
+                        }
                     } else {
                         why = Some("slide");
                     }
@@ -5530,16 +5848,54 @@ unsafe fn artillery_steer(creature: usize) {
                         let r = lim * ang.signum();
                         let (qx, qy) = (vx1 * r.cos() - vy1 * r.sin(), vx1 * r.sin() + vy1 * r.cos());
                         // never within 30 degrees of the missile (MGUARD keeps its own 60-degree cone later)
-                        if qx * ux + qy * uy > -0.87 && !anti_bad(qx, qy) {
+                        // v1.35.1: nor closing on it (see MBEAM_CURVE_CLOSING)
+                        if qx * ux + qy * uy > -0.87 && qx * ux + qy * uy >= -MBEAM_CURVE_CLOSING && !anti_bad(qx, qy) {
                             (cx, cy) = (qx, qy);
                         }
                     }
                 }
-                if mt < MBEAM_LEAN_SECONDS {
+                // v1.34.0, hold the line (see MBEAM_HOLD_ACROSS): straight along the velocity, no lean, while it
+                // crosses fast enough toward the side and that way is free (no edge, enemy, close gun, nor the missile)
+                let across = slide * side;
+                let held = pv.is_finite() && pv > 1.0 && across >= MBEAM_HOLD_ACROSS && {
+                    let (vx1, vy1) = (pvx / pv, pvy / pv);
+                    vx1 * ux + vy1 * uy > -0.87 && !anti_bad(vx1, vy1) && !toward_group(vx1, vy1) && !toward_gun(vx1, vy1)
+                };
+                if held {
+                    (cx, cy) = (pvx / pv, pvy / pv);
+                } else if mt < MBEAM_LEAN_SECONDS {
                     let a = MBEAM_LEAN_DEG.to_radians();
                     let (lx_, ly_) = (cx * a.cos() - ux * a.sin(), cy * a.cos() - uy * a.sin());
                     let l = lx_.hypot(ly_).max(1.0e-6);
                     (cx, cy) = (lx_ / l, ly_ / l);
+                }
+                if DEBUG_LOG.load(Ordering::Relaxed) {
+                    if let Ok(mut g) = MBEAM_HOLDS.try_lock() {
+                        let m = g.get_or_insert_with(HashMap::new);
+                        if m.len() > 64 {
+                            m.retain(|_, e| (now_b - e.1).abs() < 10.0);
+                        }
+                        let last = m.get(&creature).copied().filter(|e| e.0 == body && now_b >= e.1 && now_b - e.1 < 0.3);
+                        if held && last.is_none() {
+                            log::info!(
+                                "hf_elite_pilots: MBEAM hold {creature:#x} t {now_b:.2} | missile in {mt:.2} s at {d:.0} u | across {across:+.0} u/s, speed {pv:.0} | course {cx:+.2} {cy:+.2}"
+                            );
+                        } else if !held {
+                            if let Some((_, _, t0, a0)) = last {
+                                log::info!(
+                                    "hf_elite_pilots: MBEAM hold end {creature:#x} t {now_b:.2} | held {:.2} s | across {a0:+.0} -> {across:+.0} u/s | missile in {mt:.2} s",
+                                    now_b - t0
+                                );
+                            }
+                        }
+                        if held {
+                            let t0 = last.map_or(now_b, |e| e.2);
+                            let a0 = last.map_or(across, |e| e.3);
+                            m.insert(creature, (body, now_b, t0, a0));
+                        } else {
+                            m.remove(&creature);
+                        }
+                    }
                 }
                 let n = nx.hypot(ny);
                 let n = if n.is_finite() && n > 1.0e-3 { n } else { 1.0 };
@@ -5547,9 +5903,118 @@ unsafe fn artillery_steer(creature: usize) {
                 ny = cy * n;
                 boost::full_power(creature, now_b, 0.2);
                 mbeam = true;
+                // v1.33.0 (Stereosourcil, 18:05 log combat 2 t 56.96: a rocket of an RSZO salvo hit A1 on its beam,
+                // engines 185 -> 1816 deg, the missile then hit): a shell or rocket about to pass through the ship
+                // gets a short boost along the beam when the beam carries the ship across its line, never a turn.
+                if let Some((miss, t, sdx, sdy)) = beam_shell {
+                    if cx * sdx + cy * sdy >= MBEAM_TAP_COS && boost::tap(creature, now_b, SHELL_TAP_BOOST_SECONDS) {
+                        boost::full_power(creature, now_b, SHELL_TAP_BOOST_SECONDS);
+                        shell_tap = true;
+                        if let Ok(mut g) = SHELL_TAPS.try_lock() {
+                            let m = g.get_or_insert_with(HashMap::new);
+                            let v0 = vel_x * sdx + vel_y * sdy;
+                            m.insert(creature, (0.0, now_b + SHELL_TAP_BOOST_SECONDS + SHELL_TAP_GAP, sdx, sdy, 0.0, 0.0, v0));
+                        }
+                        if DEBUG_LOG.load(Ordering::Relaxed) {
+                            log::info!(
+                                "hf_elite_pilots: SHELLTAP {creature:#x} t {now_b:.2} | beam | shell in {t:.2} s, miss {miss:.0} u | beam {cx:+.2} {cy:+.2} side {sdx:+.2} {sdy:+.2}"
+                            );
+                        }
+                    }
+                }
             }
         }
     }
+    ctrace.push(("mbeam", nx, ny));
+    // 55. v1.35.0, SALVO (see SALVO_HORIZON): one straight boost across a bunched missile salvo.
+    let mut salvo = false;
+    if MISSILE_BEAM.load(Ordering::Relaxed) && dodges && !leaving && sx.is_finite() && sy.is_finite() {
+        let now_v = read::<f64>(CLOCK);
+        let mut group: Vec<(f32, f32, f32, f32, f32)> = chasing.iter().copied().filter(|c| c.0.is_finite() && c.0 < SALVO_HORIZON).collect();
+        group.sort_by(|a, b| a.0.partial_cmp(&b.0).unwrap_or(std::cmp::Ordering::Equal));
+        let lead = group.first().copied();
+        if let Some(l) = lead {
+            let cos_max = SALVO_HEADING_DEG.to_radians().cos();
+            group.retain(|c| (c.3 - l.3).hypot(c.4 - l.4) <= SALVO_SPREAD && c.1 * l.1 + c.2 * l.2 >= cos_max);
+        }
+        let kept = SALVOS.try_lock().ok().and_then(|g| g.as_ref().and_then(|m| m.get(&creature).copied()));
+        let kept = kept.filter(|k| now_v < k.0 && now_v >= k.3 && now_v - k.3 < 0.5 && missiles_tracking > 0);
+        let mut chosen: Option<(f32, f32)> = kept.map(|k| (k.1, k.2));
+        let mut fresh = None;
+        if chosen.is_none() && group.len() >= SALVO_MIN && lead.is_some_and(|l| l.0 <= SALVO_START) {
+            let n = group.len() as f32;
+            let (hx, hy) = (group.iter().map(|c| c.1).sum::<f32>(), group.iter().map(|c| c.2).sum::<f32>());
+            let h = hx.hypot(hy);
+            let (cx_, cy_) = (group.iter().map(|c| c.3).sum::<f32>() / n, group.iter().map(|c| c.4).sum::<f32>() / n);
+            if h > 1.0e-3 {
+                let (hx, hy) = (hx / h, hy / h);
+                let (px1, py1) = (-hy, hx);
+                let offset = (sx - cx_) * px1 + (sy - cy_) * py1;
+                let slide = if vel_x.is_finite() && vel_y.is_finite() { vel_x * px1 + vel_y * py1 } else { 0.0 };
+                let mut side = if offset.abs() >= SALVO_OFFSET_MIN { offset.signum() } else if slide >= 0.0 { 1.0 } else { -1.0 };
+                let foe_way = |x: f32, y: f32| {
+                    enemy_pos.iter().any(|&(ex, ey)| {
+                        let (tx, ty) = (ex - sx, ey - sy);
+                        let d = tx.hypot(ty);
+                        d.is_finite() && d > 1.0 && d < SALVO_FOE_DISTANCE && (x * tx + y * ty) / d > SALVO_FOE_COS
+                    })
+                };
+                let bad = |sd: f32| anti_bad(px1 * sd, py1 * sd) || foe_way(px1 * sd, py1 * sd);
+                let mut why = if offset.abs() >= SALVO_OFFSET_MIN { "own side" } else { "slide" };
+                if bad(side) && !bad(-side) {
+                    side = -side;
+                    why = "blocked";
+                }
+                let until = now_v + group.iter().map(|c| c.0).fold(0.0f32, f32::max) as f64 + 0.3;
+                chosen = Some((px1 * side, py1 * side));
+                fresh = Some((until, offset, slide * side, why, group.len()));
+            }
+        }
+        if let Some((dx, dy)) = chosen {
+            let n = nx.hypot(ny);
+            let n = if n.is_finite() && n > 1.0e-3 { n } else { 1.0 };
+            nx = dx * n;
+            ny = dy * n;
+            salvo = true;
+            boost::full_power(creature, now_v, 0.2);
+            let until = fresh.map_or(kept.map_or(now_v + 1.0, |k| k.0), |f| f.0);
+            if let Ok(mut g) = SALVOS.try_lock() {
+                let m = g.get_or_insert_with(HashMap::new);
+                if m.len() > 64 {
+                    m.retain(|_, e| (now_v - e.3).abs() < 10.0);
+                }
+                m.insert(creature, (until, dx, dy, now_v));
+            }
+            if let Some((_, offset, across, why, count)) = fresh {
+                let boosted = boost::tap_from(creature, now_v, SALVO_BOOST_SECONDS, SALVO_BOOST_MAX_START);
+                if boosted {
+                    boost::full_power(creature, now_v, SALVO_BOOST_SECONDS);
+                    boost::allow_overdrive(creature, now_v, SALVO_BOOST_SECONDS, SALVO_BOOST_MAX_START + 20.0);
+                }
+                // a few flares: a flare volley of SALVO_FLARES (fired by 30.'s volley code from the next tick, never
+                // inside FLARE_LATE_SECONDS)
+                let mut flares_asked = 0;
+                if flares::enabled() {
+                    if let Ok(mut g) = FLARE_VOLLEYS.try_lock() {
+                        let m = g.get_or_insert_with(HashMap::new);
+                        let going = m.get(&creature).is_some_and(|v| v.1 < v.2 && now_v < v.0);
+                        if !going {
+                            m.insert(creature, (until, 0, SALVO_FLARES));
+                            flares_asked = SALVO_FLARES;
+                        }
+                    }
+                }
+                if DEBUG_LOG.load(Ordering::Relaxed) {
+                    let first = lead.map_or(f32::NAN, |l| l.0);
+                    log::info!(
+                        "hf_elite_pilots: SALVO {creature:#x} t {now_v:.2} | {count} missiles, first in {first:.2} s | course {dx:+.2} {dy:+.2} ({why}), offset {offset:+.0} u, across {across:+.0} u/s | boost {} | flares {flares_asked}",
+                        if boosted { "yes" } else { "no" }
+                    );
+                }
+            }
+        }
+    }
+    ctrace.push(("salvo", nx, ny));
     // 45. v1.14.1, missile guard (see MISSILE_GUARD_SECONDS): the course never points at a missile about to arrive.
     let mut mguard = false;
     if let Some((_, mx_, my_, _, _, mt)) = msoon {
@@ -5573,6 +6038,7 @@ unsafe fn artillery_steer(creature: usize) {
             }
         }
     }
+    ctrace.push(("mguard", nx, ny));
     // 46. v1.14.2, close gun guard (see CLOSE_GUN_DEG): the course never points at a gun about to fire from close by.
     let mut gguard = false;
     if let Some((gx_, gy_)) = close_gun {
@@ -5601,6 +6067,7 @@ unsafe fn artillery_steer(creature: usize) {
             }
         }
     }
+    ctrace.push(("gguard", nx, ny));
     // 51. v1.21.5, own missile guard (Stereosourcil: "le plus important c'est que l'allié n'aille pas dans la direction de son
     // propre missile pendant un court moment, en direction de l'ennemi que son missile a verrouillé"; 19:44 log: an
     // ally lost 19 % 1.3 s after a launch, no enemy missile or shell near): for OWN_MISSILE_SECONDS after its launch,
@@ -5633,6 +6100,7 @@ unsafe fn artillery_steer(creature: usize) {
             }
         }
     }
+    ctrace.push(("ownm", nx, ny));
     // 41. Ground guard (v1.12.1): falling fast enough to pass GROUND_FLOOR_Y within GROUND_LOOKAHEAD s, the course
     // loses its downward part and turns up, in proportion to the fall. Always, retreat included. Log of 10/12 20:20:
     // an ally at 71 %, nothing threatening it, went down at 100-140 u/s from y -640 into the ground (the LOW push
@@ -5649,6 +6117,7 @@ unsafe fn artillery_steer(creature: usize) {
             ground = true;
         }
     }
+    ctrace.push(("ground", nx, ny));
     // 39. Sprint (v1.4, sprint.rs): for a shot due (the anticipation holds a side) or a locked missile in the break
     // window, the cruise governor's wanted speed goes up to SPRINT_SPEED, so the ship keeps gaining speed along its
     // course as the player does (straight across the line of fire, accelerating); never toward the enemy group, into
@@ -5809,6 +6278,41 @@ unsafe fn artillery_steer(creature: usize) {
             }
             if n.is_finite() && n > 1.0e-3 {
                 m.insert(creature, (now_s, nx / n, ny / n));
+            }
+        }
+    }
+    ctrace.push(("sprint", nx, ny));
+    if DEBUG_LOG.load(Ordering::Relaxed) {
+        let now_c = read::<f64>(CLOCK);
+        let n = nx.hypot(ny);
+        if n.is_finite() && n > 1.0e-3 {
+            let (fx_, fy_) = (nx / n, ny / n);
+            if let Ok(mut g) = CTRACE_LAST.try_lock() {
+                let m = g.get_or_insert_with(HashMap::new);
+                if m.len() > 64 {
+                    m.retain(|_, e| (now_c - e.0).abs() < 10.0);
+                }
+                if let Some(&(t0, ox_, oy_)) = m.get(&creature) {
+                    if now_c >= t0 && now_c - t0 < 0.5 && fx_ * ox_ + fy_ * oy_ < CTRACE_COS {
+                        let mut stages = String::new();
+                        let mut last = (f32::NAN, f32::NAN);
+                        for &(name, x, y) in ctrace.iter() {
+                            let l = x.hypot(y);
+                            let d = if l.is_finite() && l > 1.0e-3 { (x / l, y / l) } else { (0.0, 0.0) };
+                            // only the stages that changed the direction (always the first of each kind)
+                            if name == "pushes" || name == "stock" || name == "sum" || (d.0 - last.0).hypot(d.1 - last.1) > 0.05 {
+                                stages.push_str(&format!(" {name} {:+.2} {:+.2}", d.0, d.1));
+                            }
+                            if name != "pushes" && name != "beam30" && name != "stock" {
+                                last = d;
+                            }
+                        }
+                        log::info!(
+                            "hf_elite_pilots: CTRACE {creature:#x} t {now_c:.2} | was {ox_:+.2} {oy_:+.2} now {fx_:+.2} {fy_:+.2} |{stages}"
+                        );
+                    }
+                }
+                m.insert(creature, (now_c, fx_, fy_));
             }
         }
     }
@@ -6021,6 +6525,8 @@ unsafe fn artillery_steer(creature: usize) {
                     (ownm, "OWNM"),
                     (gguard, "GGUARD"),
                     (mbeam, "MBEAM"),
+                    (salvo, "SALVO"),
+                    (shell_tap, "SHELLTAP"),
                     (strike_on, "STRIKE"),
                     (isolated_on, "ISOLATED"),
                     (line_fire > 0, "LINEFIRE"),
@@ -6436,7 +6942,14 @@ unsafe extern "C" fn init() -> bool {
     firecontrol::configure_hold(config.hold_fire_friends);
     missiles::configure(config.missile_armor_min.min(1000), clamp(config.missile_max_speed_x, 0.0, 2000.0, 100.0));
     boost::configure(config.dodge_boost, config.dodge_boost_seconds, config.dodge_boost_cooldown, config.dodge_boost_min_twr);
-    precombat::configure(&config.sprite_standard, &config.sprite_artillery, &config.sprite_artillery_file, config.button_offset_x, config.button_offset_y);
+    precombat::configure(
+        &config.sprite_standard,
+        &config.sprite_artillery,
+        &config.sprite_standard_file,
+        &config.sprite_artillery_file,
+        config.button_offset_x,
+        config.button_offset_y,
+    );
 
     // One session: either everything is installed, or nothing.
     let mut session = PatchSession::new();
@@ -6531,10 +7044,12 @@ unsafe extern "C" fn init() -> bool {
     }
     // v1.31.0: allies correct their aim between shots, and empty their magazines once on target. Separate and optional.
     aimfix::configure(config.aim_learning, config.aim_learning_max);
+    SHELL_TAP.store(config.shell_tap, Ordering::Relaxed);
+    log::info!("hf_elite_pilots: SHELLTAP short boosts across shells about to hit: {}", if config.shell_tap { "on" } else { "off" });
     firecontrol::configure_dump(config.dump_on_hit_range);
     match aimfix::install() {
         Ok(true) => log::info!(
-            "hf_elite_pilots: AIMFIX allies correct their aim from their last shells (up to {:.0} % of the mean miss), magazines emptied once on target within {:.0} u",
+            "hf_elite_pilots: AIMFIX allies correct their aim from their last shells (up to {:.0} % of the mean miss), click by click within {:.0} u, magazines emptied once sure (2 shells on target, target steady)",
             aimfix::max_gain() * 100.0,
             firecontrol::dump_range()
         ),

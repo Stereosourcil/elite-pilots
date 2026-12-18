@@ -1,4 +1,4 @@
-Elite Pilots (hf_elite_pilots) 1.31.1 - comportements des alliés IA pour HighFleet (Steam 1.163)
+Elite Pilots (hf_elite_pilots) 1.37.0 - comportements des alliés IA pour HighFleet (Steam 1.163)
 ==========================================================================
 
 Nécessite hf_ally (sans lui il n'y a pas d'alliés en combat) ; ne touche pas
@@ -500,6 +500,8 @@ behavior.json :
                           moins de cette distance (u), les AK-100 / D-80 vident leur
                           chargeur à la cadence normale. 0 = jamais. Demande
                           aim_learning true (c'est lui qui voit les touches).
+  shell_tap (défaut true, 1.32.0) : SHELLTAP. Petits coups de boost en travers d'un
+                          obus sur le point de toucher (voir 1.32.0).
   reload_keep_away (défaut true, 1.5) : RELOAD. Après une pause de 6 s ou plus,
                           un ennemi tire une grosse rafale (16 obus en médiane,
                           6 après une courte pause) : il a rempli son chargeur.
@@ -2204,6 +2206,9 @@ behavior.json :
   sprite_artillery_file   fichier image du bouton en Artillerie, depuis le dossier du jeu
                           (défaut "Modloader\\config\\elite_pilots_artillery.png") ; vide ou
                           absent = sprite_artillery
+  sprite_standard_file    pareil pour le bouton Standard (défaut
+                          "Modloader\\config\\elite_pilots_standard.png") ; vide ou
+                          absent = sprite_standard
   button_offset_x/y       décale les boutons (unités écran, y vers le bas)
   require_hf_ai           true/false (défaut false depuis 1.28.4) : true = le jeu se
                           ferme avec un message si hf_ai n'est pas chargé
@@ -2583,3 +2588,143 @@ Résultat 1.26.2 (log 15/12 17:11, 30 combats, même comportement que 1.26.1) : 
   - À 100 u/s ou plus, le cap MBEAM reste à 60° au plus de la vitesse, tourné vers le côté
     choisi (jamais à moins de 30° du missile) : recalculé à chaque tick, il fait un virage qui
     garde la vitesse. Dernière seconde inchangée (penché vers le missile).
+
+1.32.0 (17/12) - SHELLTAP : petits coups de boost contre l'obus qui arrive
+  - Demande : « pendant la glissade, quand je sens que les obus vont me toucher, j'ajuste
+    toujours en faisant des petits coups de boost ».
+  - Mesure sur les parties réelles du 12 au 17/12 (sans autotest) : avec un obus ennemi qui
+    passe à moins de 100 u dans la demi-seconde, Stereosourcil boostait 25 % du temps, les
+    alliés 14 % (hors danger 11 / 5,5 %). Sur 1 790 de ses boosts dans ces moments : 54 % en
+    travers de l'obus dans le sens de sa glissade, 19 % en travers sans glisser, 18 % à
+    contresens, 8 % le long de la ligne. Le boost des alliés dure 1 s puis 1 s d'attente, et
+    ne réagit pas à un obus déjà en vol de cette façon.
+  - SHELLTAP : un obus ennemi dont la trajectoire par rapport au vaisseau (sa vitesse
+    comprise) passe à moins de rayon + 100 u dans les 0,5 s : boost de 0,3 s (ignore l'attente
+    du boost normal, mêmes températures que le boost de tir : 260 / 320), cap en travers de
+    l'obus du côté où le vaisseau passe (sa glissade), pleine puissance. Au plus un coup toutes
+    les 0,3 s après le précédent. Jamais vers un bord / le sol, ni avec un missile verrouillé
+    à moins de 3 s (MBEAM), ni moteur bloqué.
+  - Log (debug_log) : SHELLTAP (obus dans .. s, écart prévu, vitesse en travers, côté) et
+    SHELLTAP end (vitesse en travers avant -> après) ; tag SHELLTAP dans COURSE.
+1.33.0 (17/12) - Roquettes RSZO vues et esquivées
+  - Correction du log 17/12 18:05 : « E3 a lancé des roquettes, A2 avait LARGEMENT le temps
+    de réagir ». Le mod n'en voyait aucune : les lance-roquettes RSZO 220 tirent à 150 u/s
+    (table des munitions du jeu) et la liste des obus ne gardait que les corps à plus de
+    150 u/s (MIN_SHELL_SPEED, pour ignorer les obus qui retombent). Aucune ligne STRACK de
+    16 à 19,8 s. Les roquettes d'un autre RSZO (combat suivant, t 54-57) n'apparaissaient
+    qu'une fois accélérées (170 -> 700 u/s), trop tard.
+  - foes.rs repère les ennemis armés de RSZO (OID MDL_RSZO*, ligne CALIBRE : « rocket
+    launchers n of m »).
+  - Un projectile (drapeau obus) tiré par un de ces ennemis compte comme roquette dès 40 u/s.
+    Il entre dans la liste des obus (STRACK, esquive, SHELLTAP).
+  - Esquive des obus (règle 4) : une roquette est prise jusqu'à 4 s avant son passage (obus :
+    shell_dodge_horizon 2,5 s), avec la vitesse du vaisseau retirée de la sienne (une roquette
+    lente rencontre le vaisseau là où il sera).
+  - ANTI ne prévoit plus les tirs d'un ennemi qui n'a que des RSZO : sa roquette se voit et
+    s'esquive une fois partie.
+  - Log (debug_log) : ROCKET (lanceur, position, vitesse), une fois par roquette.
+1.33.1 (17/12) - Coup de boost contre les roquettes pendant MBEAM, trace du cap
+  - Correction du log 17/12 18:05 (combat 2, A1 vers 57 s) : « A1 aurait pu éviter ce
+    missile ». Missile vu dès 53,1 s, venant d'en bas à gauche. À 55,66 s le cap d'A1 part à
+    gauche, vers le missile, contre sa poussée d'esquive (vitesse 155 -> 116 u/s), règle non
+    identifiée. MBEAM le remet à droite à 56,10 s, mais une salve de 6 roquettes de l'ennemi
+    0x521561a0 (RSZO) arrive sur sa route : SHELLTAP était coupé sous un missile. Une roquette
+    touche à 56,96 s (moteurs 185 -> 1816°, bloqués), puis le missile à 58,98 s (97 -> 81 %).
+  - Pendant MBEAM, un obus ou une roquette sur le point de traverser le vaisseau (règle
+    SHELLTAP) donne un coup de boost de 0,3 s le long du cap de MBEAM, seulement si ce cap
+    emmène le vaisseau du bon côté de la ligne (cosinus >= 0,3). Jamais de demi-tour : MBEAM
+    garde le cap.
+  - Log (debug_log) : SHELLTAP .. | beam ; CTRACE quand le cap final tourne de plus de 107°
+    d'un tick à l'autre : le cap après chaque étape (poussées, beam30, stock, somme, virage,
+    strike, isolated, shelltap, mbeam, gardes, sol, sprint) pour trouver la règle qui l'a
+    retourné.
+1.34.0 (17/12) - MBEAM tient la ligne
+  - Remarque sur le log 17/12 18:37 (un combat) : « A2 aurait pu esquiver le 2e missile ».
+    Salve de 2 missiles venant de la gauche. Le 1er passe à 130 u (48,8 s), A2 montant à
+    152 u/s. Ensuite MBEAM, toujours à angle droit de la ligne missile -> vaisseau, fait
+    tourner le cap avec le 2e missile : de -0,30 -0,95 à -0,93 -0,36 (vers la gauche, côté
+    missile) en 1 s. A2 freine de 152 à 50 u/s et le 2e missile le touche à 49,86 s
+    (100 -> 74 %). À 49,06 s il traversait encore la ligne du missile à 125 u/s : tout droit,
+    il passait.
+  - Tenir la ligne : sous MBEAM, un vaisseau qui traverse déjà la ligne du missile à 100 u/s
+    ou plus, du côté choisi, garde le cap de sa vitesse, pleine puissance, sans le penchant
+    de la dernière seconde vers le missile. Pas si ce cap mène vers un bord, le sol, un
+    ennemi proche, un canon proche ou à moins de 30° du missile. Sinon MBEAM comme avant.
+  - Log (debug_log) : MBEAM hold (missile dans .. s, vitesse en travers, cap) et MBEAM hold
+    end (durée, vitesse en travers début -> fin).
+1.35.0 (17/12) - SALVO : un seul boost en travers d'une salve groupée
+  - Correction du log 17/12 18:37 (combat 1 +76,8 s, A1, 3 missiles à 100-250 u les uns des
+    autres) : « booster dans la direction que j'ai choisi. 3 missiles certes, mais ils sont
+    proches, il aurait esquivé les 3 en même temps. Pour être encore plus sûr, quelques
+    flares ». A1 avait gardé sa glissade (MBEAM « too late to turn », puis MDASH) vers le bas
+    à gauche, dans la bande de hauteur des missiles ; touché à 79 s (100 -> 69 %). Il était
+    pourtant déjà environ 140 u au-dessus de leur ligne moyenne : ton cap montait.
+  - SALVO : au moins 2 missiles verrouillés dans les 3 s, à moins de 350 u du premier et à
+    moins de 30° de sa direction, le premier à moins de 2 s : cap à angle droit de leur
+    direction moyenne, du côté de leur ligne moyenne où le vaisseau se trouve déjà (à moins
+    de 30 u : sa glissade). Jamais vers un bord, le sol ou un ennemi à moins de 600 u (autre
+    côté alors). Un boost d'1 s, même à contresens (départ jusqu'à 300°, coupé à 320° comme le
+    boost de tir), pleine puissance, 3 leurres (jamais à moins de 1,5 s du missile, comme
+    avant). Le cap est gardé jusqu'au passage du dernier missile du groupe.
+  - Log (debug_log) : SALVO (missiles, premier dans .. s, cap, raison own side / slide /
+    blocked, écart à leur ligne, vitesse en travers, boost, leurres) ; tag SALVO dans COURSE.
+1.35.1 (17/12) - MBEAM : côté par la place, courbe jamais vers le missile
+  - Correction du log 17/12 19:00 (combat 1 +11,0 s, A1) : « missile verouillé très proche,
+    danger soudain, partir en travers en larguant des flares ». Missile tiré d'en bas à
+    700 u. MBEAM a pris la gauche (« slide » à -3 u/s : au hasard), vers le mur (x -1139),
+    puis la courbe de la 1.31.1 a penché le cap vers la vitesse d'A1, vers le bas, à 61° du
+    missile. Touché à 12,78 s (100 -> 90 %). Ton cap : l'autre côté, à droite et vers le haut.
+  - Nouveau choix de côté sous 40 u/s de glissade en travers : le côté qui a le plus de
+    place (150 u d'écart au moins), sinon celui qui s'éloigne du missile en hauteur (raisons
+    « more room », « away from its height » dans la ligne MBEAM).
+  - La courbe de la 1.31.1 ne rapproche plus jamais du missile (au plus 12°) ; sinon le cap
+    reste à angle droit.
+  - CTRACE : l'étape mbeam est notée avant SALVO (elle était comptée dans « salvo »).
+1.35.2 (18/12) - missile non verrouillé : rester de son côté de la trajectoire
+  - Log 18/12 17:04 : A2 détruit vers 8,2 s à 100 % par un missile verrouillé sur toi. Il
+    était à 75 u d'un côté de sa trajectoire ; comme il montait, le côté « où il sera à
+    l'impact » (1.21.3) tombait sur la trajectoire, le choix par la place a pris l'autre côté,
+    et il a traversé juste devant le missile (91 -> 171 u/s).
+  - Missile verrouillé sur un autre vaisseau ou qui a lâché sa cible (il vole droit) : esquive
+    du côté où l'allié est maintenant. Il ne traverse que s'il sera déjà de l'autre côté à
+    l'impact avec la marge (moitié de sa taille + 150 u). Pile dessus (< 10 u) : sa glissade.
+    Ce côté n'est plus retourné par les autres gardes (sol / plafond : il perd seulement sa
+    part verticale ; mur, ennemis, sortie d'encerclement : ignorés).
+  - Missiles verrouillés sur l'allié : inchangé.
+  - Log (debug_log) : STRAY (missile, dans .. s, écart à la trajectoire maintenant et à
+    l'impact, raison own side / crossed clear / slide / room).
+1.35.3 (18/12) - missiles alliés : esquivés, et pas de tir avec un ami sur la ligne
+  - Log 18/12 17:14 (combat 2, 105,9 s) : A1 perd 18 % sans missile ennemi près de lui ; A2
+    avait tiré 3 s plus tôt sur un ennemi à 1200 u, et A1 était à environ 120 u de cette
+    ligne. Le mod ignorait les missiles alliés.
+  - Esquive : un missile allié qui file vers un vaisseau ennemi et dont la trajectoire droite
+    passe sur l'allié dans les 2 s est esquivé comme un missile non verrouillé (côté actuel,
+    1.35.2). Le tireur ignore son propre missile 0,5 s (à moins de 300 u). Les
+    intercepteurs (Sprint) ne comptent pas.
+  - Tir : un allié ne lance pas de missile tant que toi ou un autre allié êtes à moins de
+    200 u (+ la moitié de sa taille) de la ligne entre lui et sa cible. Toujours actif, même
+    sans les règles blindage / vitesse.
+  - Log (debug_log) : MSAVE .. in the line: missile held (au plus toutes les 3 s), et
+    « | allied missile » au bout de la ligne STRAY.
+
+1.36.0 (18/12)
+  - Bouton Standard : nouvelle icône (écusson), même style que le réticule d'Artillerie.
+    Fichier Modloader\config\elite_pilots_standard.png, nouveau réglage
+    sprite_standard_file. Fichier absent ou qui ne se charge pas : le bouton garde
+    sprite_standard (order_unset).
+
+1.37.0 (18/12) - Tir clic par clic, chargeur vidé seulement à coup sûr
+  - Demande : à courte/moyenne portée, tirer coup par coup (« clic gauche par clic gauche »)
+    pour ajuster la visée, et ne vider le chargeur que s'il sait qu'il va toucher.
+  - Log 18/12 17:55 : les obus d'une rafale partaient avant le résultat du premier
+    (correction encore à 0) ; 34 DUMP déclenchés par un seul obus au but.
+  - Jusqu'à dump_on_hit_range (1000 u), hors DUMP : chaque salve AK-100 / D-80 = un obus par
+    canon, la suivante 0,5 s plus tard (±20 %, ou au rechargement si c'est plus long). AIMFIX
+    corrige la visée entre deux clics. Au-delà, les rafales courtes comme avant.
+  - DUMP : seulement si les 2 derniers obus sur la cible ont touché ou sont passés à moins de
+    30 u (le dernier il y a moins de 1,5 s), et si la cible vole comme alors (cap à moins de
+    30°, vitesse à moins de 40 u/s). Avant : un seul obus au but dans la dernière seconde.
+  - DUMP s'arrête aussi si un obus rate de plus de 60 u (« miss ») ou si la cible change de
+    trajectoire (« target turned ») ; retour au clic par clic.
+  - Log : « AK-100 click: first click by click volley », « | click » et « clicks N » dans la
+    ligne AK-100 fire control, DUMP start .. sure, DUMP end .. (miss / target turned).
