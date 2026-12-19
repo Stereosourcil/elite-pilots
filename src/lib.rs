@@ -37,6 +37,7 @@ mod damage;
 mod mirror;
 mod target;
 mod aimfix;
+mod longrange;
 mod steer;
 mod config;
 mod game;
@@ -537,6 +538,13 @@ unsafe extern "C" fn init() -> bool {
         ),
         Ok(false) => log::info!("hf_elite_pilots: AIMFIX off (aim_learning false)"),
         Err(error) => log::warn!("hf_elite_pilots: aim correction not installed: {error}"),
+    }
+    // v1.38.7: allies' guns above 57 mm fire past the game's weapon reach. Separate and optional.
+    longrange::configure(config.ally_long_range);
+    match longrange::install() {
+        Ok(true) => log::info!("hf_elite_pilots: LONGRANGE allies' guns above 57 mm fire at any distance (ally_long_range)"),
+        Ok(false) => log::info!("hf_elite_pilots: LONGRANGE off (ally_long_range false)"),
+        Err(error) => log::warn!("hf_elite_pilots: long range fire not installed: {error}"),
     }
     // v1.24.0: allies keep the mirror engine running when one engine locks. Separate and optional.
     mirror::configure(config.ally_mirror_engines);

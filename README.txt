@@ -1,4 +1,4 @@
-Elite Pilots (hf_elite_pilots) 1.38.6 - comportements des alliés IA pour HighFleet (Steam 1.163)
+Elite Pilots (hf_elite_pilots) 1.38.7 - comportements des alliés IA pour HighFleet (Steam 1.163)
 ==========================================================================
 
 Nécessite hf_ally (sans lui il n'y a pas d'alliés en combat) ; ne touche pas
@@ -496,6 +496,9 @@ behavior.json :
                           l'endroit où ses derniers obus sont passés (voir 1.31.0).
   aim_learning_max (défaut 0,8, 1.31.0) : part maximale de l'erreur moyenne
                           corrigée (0 à 1).
+  ally_long_range (défaut true, 1.38.7) : LONGRANGE. Les canons des alliés au-dessus
+                          de 57 mm tirent à n'importe quelle distance, au-delà de la
+                          portée du jeu. 37 / 57 mm, ennemis et joueur : inchangés.
   dump_on_hit_range (défaut 1000, 1.31.0) : DUMP. Dès qu'un obus touche une cible à
                           moins de cette distance (u), les AK-100 / D-80 vident leur
                           chargeur à la cadence normale. 0 = jamais. Demande
@@ -2794,3 +2797,13 @@ Résultat 1.26.2 (log 15/12 17:11, 30 combats, même comportement que 1.26.1) : 
   - RANGE compte la distance qu'il aura dans 1,5 s à sa vitesse d'approche, et pèse 6 au
     lieu de 4.
   - Les esquives ne changent pas ; Standard ne change pas.
+
+1.38.7 (19/12) - Tir à longue portée (LONGRANGE)
+  - Demande : « je souhaite qu'un allié tire, qu'importe sa portée effective », « sauf pour
+    le petit calibre ». Log 22:19 : A2 (130 mm, Artillerie) restait à 1600-2100 u sans tirer.
+  - Le jeu ne tire que si le point visé est à portée de l'arme du vaisseau (0x14007ba84 /
+    0x14007bd55). Pour les alliés, les canons au-dessus de 57 mm passent outre : ils tirent dès
+    qu'ils sont alignés, à toute distance.
+  - Inchangés : 37 / 57 mm, ennemis, ton vaisseau, le contrôle de tir AK-100 / D-80 (espacement,
+    réserve, salves), la retenue avec un ami dans l'axe, la règle du chargeur plein du jeu.
+  - Réglage ally_long_range (true).

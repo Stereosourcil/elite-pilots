@@ -220,6 +220,9 @@ pub(crate) struct Config {
     /// v1.31.0 (Stereosourcil, 17/12): allied AI ships correct their aim from where their last shells passed the target
     /// (aimfix.rs). Default true.
     pub(crate) aim_learning: bool,
+    /// v1.38.7 (Stereosourcil, 19/12): true = allied AI ships' guns above 57 mm fire at any distance, past the game's
+    /// weapon reach (longrange.rs). Default true.
+    pub(crate) ally_long_range: bool,
     /// v1.31.0: the largest share of the mean miss corrected (0..1). Default 0.8.
     /// v1.32.0: short boosts across a shell about to pass through the ship (SHELLTAP). Default true.
     pub(crate) shell_tap: bool,
@@ -361,6 +364,7 @@ impl Default for Config {
             flare_volley: 8,
             flare_dodge_speed: 100.0,
             aim_learning: true,
+            ally_long_range: true,
             aim_learning_max: 0.8,
             shell_tap: true,
             dump_on_hit_range: 1000.0,

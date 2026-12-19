@@ -52,6 +52,7 @@
   "flare_dodge_speed": 100.0,
   "aim_learning": true,
   "aim_learning_max": 0.8,
+  "ally_long_range": true,
   "shell_tap": true,
   "dump_on_hit_range": 1000.0,
   "reload_keep_away": true,
