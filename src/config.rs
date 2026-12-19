@@ -314,7 +314,7 @@ impl Default for Config {
             artillery_damage_pressure: 1.0,
             artillery_retreat_min_seconds: 8.0,
             standard_dodge: true,
-            ai_reload_stock: true,
+            ai_reload_stock: false,
             ally_damage_taken: 1.0,
             ally_damage_dealt: 1.0,
             ally_mirror_engines: false,

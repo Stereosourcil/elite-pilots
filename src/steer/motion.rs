@@ -401,6 +401,21 @@ pub(super) unsafe fn rule_stock_course(ctx: &mut Steer) -> bool {
     let scale = vx.hypot(vy).max(1.0e-3);
     px *= scale;
     py *= scale;
+    // v1.38.6, NOAPPROACH (see placement::RANGE_APPROACH_MARGIN): the game's own course loses its part toward the
+    // nearest enemy (the length kept in `scale`, so the pushes weigh the same)
+    let profile = sheet(ctx.profile);
+    if !leaving && !retreat && profile.holds_range && ctx.own_reach_2 > 0.0 && ctx.nearest_enemy_x.is_finite() {
+        let wanted = (profile.standoff)(ctx.own_reach_2, f32::NAN, ctx.care, false).unwrap_or(0.0);
+        let (ex, ey) = (ctx.nearest_enemy_x - sx, ctx.nearest_enemy_y - sy);
+        let d = ex.hypot(ey);
+        if wanted.is_finite() && d > 1.0 && d < wanted + RANGE_APPROACH_MARGIN {
+            let toward = (vx * ex + vy * ey) / d;
+            if toward > 0.0 {
+                vx -= ex / d * toward;
+                vy -= ey / d * toward;
+            }
+        }
+    }
     let (mut nx, mut ny) = (vx + px, vy + py);
     ctrace.push(("stock", vx, vy));
     ctrace.push(("sum", nx, ny));
@@ -1034,6 +1049,7 @@ pub(super) unsafe fn rule_fast_thrust(ctx: &mut Steer) {
         ("MOVE", mvx, mvy, overlay::ORANGE),
         ("CLOSE", clx, cly, overlay::RED),
         ("RANGE", ctx.rgx, ctx.rgy, overlay::RED),
+        ("SIDE", ctx.sdx, 0.0, overlay::RED),
     ];
     if overlay::enabled() {
         let d = nx.hypot(ny);

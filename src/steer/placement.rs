@@ -87,8 +87,23 @@ pub(crate) const STRIKE_END_DEG: f32 = 25.0;
 /// distance (`artillery_reach_factor` x weapon reach x caution, up to `artillery_max_distance`), the ship is pushed
 /// off it, at full strength RANGE_RAMP inside that distance. Further out ENGAGE (23.) and the stock AI bring it back in.
 /// In 1.38.1 Artillerie allies kept a median 930 u from the nearest enemy against 815 u for Standard ones.
-pub(crate) const RANGE_WEIGHT: f32 = 4.0;
+/// v1.38.6 (Stereosourcil, 22:13 log: A1 Artillerie closed from 1800 to 630 u at ~100 u/s, RANGE 2 at 1124 u, 4 only
+/// at 900 u): RANGE weighs 6 (was 4) and uses the distance RANGE_LOOKAHEAD s ahead at the ship's closing speed; within
+/// the stand-off + RANGE_APPROACH_MARGIN the game's own course loses its part toward the nearest enemy (motion.rs).
+pub(crate) const RANGE_WEIGHT: f32 = 6.0;
+pub(crate) const RANGE_LOOKAHEAD: f32 = 1.5;
+pub(crate) const RANGE_APPROACH_MARGIN: f32 = 400.0;
 pub(crate) const RANGE_RAMP: f32 = 300.0;
+/// v1.38.5, SIDE (profiles with `holds_range`, Artillerie; Stereosourcil, 19/12 22:07 log A2 22:08:20: "il aurait du
+/// rester sur le côté gauche. Il n'est pas censé se retrouver à cet emplacement"): every enemy in one half of the
+/// arena (x), the ship in the other one, no shell coming and no missile locked on it: the ship keeps at least
+/// SIDE_LINE from the centre on its side, pushed back from SIDE_RAMP before that line (full strength at the line,
+/// up to SIDE_OVER past it), plus a brake on its speed toward the centre (SIDE_BRAKE_SPEED = one SIDE_WEIGHT).
+pub(crate) const SIDE_LINE: f32 = 200.0;
+pub(crate) const SIDE_RAMP: f32 = 300.0;
+pub(crate) const SIDE_WEIGHT: f32 = 5.0;
+pub(crate) const SIDE_OVER: f32 = 1.5;
+pub(crate) const SIDE_BRAKE_SPEED: f32 = 120.0;
 /// STRIKE_WHY slot names (v1.26.0 conditions).
 pub(crate) const STRIKE_WHY_NAMES: [&str; 12] =
     ["leaving", "no dodges", "missile", "shot due", "no enemy", "too far", "too close", "aimed at", "targets us", "aim close", "ok", "profile"];
@@ -170,6 +185,11 @@ pub(crate) const RELOAD_FULL_SHARE: f32 = 0.7;
 pub(crate) const RELOAD_WEIGHT: f32 = 1.5;
 pub(crate) const RELOAD_WEIGHT_FULL: f32 = 4.0;
 pub(crate) static CROSSING: Mutex<Option<HashMap<usize, (f32, f32, f64, Option<(f32, f32)>)>>> = Mutex::new(None);
+/// v1.38.3, FAR SIDE (profiles with `holds_range`, Artillerie; Stereosourcil, 19/12 21:43 log: "c'est un artilleur. Les
+/// ennemis sont regroupés sur un côté de l'arène, il doit alors aller de l'autre côté"): every enemy at least this far
+/// into one half of the arena (x), the ship in that half too, no shell coming and no missile locked on it: a crossing
+/// (see CROSSING) to the best point of the other half, straight when the path is clear, else over the group.
+pub(crate) const FAR_SIDE_ENEMY_X: f32 = 200.0;
 /// A point at least this far across (x) starts a crossing.
 pub(crate) const CROSS_MIN_DISTANCE: f32 = 800.0;
 /// The crossing ends within this of the point...
@@ -729,6 +749,18 @@ pub(super) unsafe fn rule_engage(ctx: &mut Steer) {
             }
         }
     }
+    // v1.38.3, FAR SIDE (see FAR_SIDE_ENEMY_X)
+    let enemy_all = ctx.enemy_pos.clone();
+    let group_side = enemy_all.first().map_or(0.0, |e| if e.0.is_finite() { e.0.signum() } else { 0.0 });
+    let far_side = sheet(ctx.profile).holds_range
+        && !leaving
+        && !retreat
+        && !missile_close
+        && shells_in == 0
+        && missiles_on_us == 0
+        && group_side != 0.0
+        && enemy_all.iter().all(|e| e.0.is_finite() && e.1.is_finite() && e.0 * group_side >= FAR_SIDE_ENEMY_X)
+        && sx * group_side > 0.0;
     // Crossing (v0.46): a point across the arena is followed to the end, even once the ship is no longer near a
     // boundary nor falling back (it used to stop halfway, at |x| 850, and come back to the enemies). Only a point
     // across the arena (v0.47: CROSS_MIN_DISTANCE in x; a climb up its own wall is no crossing).
@@ -738,7 +770,7 @@ pub(super) unsafe fn rule_engage(ctx: &mut Steer) {
         let now = read::<f64>(CLOCK);
         if let Ok(mut g) = CROSSING.lock() {
             let map = g.get_or_insert_with(HashMap::new);
-            if gap_dir.is_some() || idle_far {
+            if gap_dir.is_some() || (idle_far && !far_side) {
                 map.remove(&creature); // surrounded: no crossing, the way out comes first (v0.51); idle: fight (v0.56)
             }
             if map.len() > 64 {
@@ -750,7 +782,13 @@ pub(super) unsafe fn rule_engage(ctx: &mut Steer) {
                         map.insert(creature, (tx, ty, now, None));
                     }
                 }
-                if !map.contains_key(&creature) && sx.abs() > OPEN_NEAR_X && open_foes >= OPEN_MIN_FOES && !foes.is_empty() {
+                if !map.contains_key(&creature) && ((sx.abs() > OPEN_NEAR_X && open_foes >= OPEN_MIN_FOES && !foes.is_empty()) || far_side) {
+                    // v1.38.3: FAR SIDE uses every enemy when none is close (foes holds the nearby ones)
+                    let foes: Vec<(f32, f32, f32)> = if foes.is_empty() {
+                        enemy_all.iter().map(|&(ex, ey)| (ex, ey, (ex - sx).hypot(ey - sy))).collect()
+                    } else {
+                        foes.clone()
+                    };
                     // Over the group (v0.47): the straight way to the other side goes past the enemies; a point
                     // CROSS_VIA_ABOVE above the highest one, over the group, makes it if it stays under
                     // CROSS_VIA_TOP_Y and both legs keep clear of every enemy.
@@ -774,14 +812,20 @@ pub(super) unsafe fn rule_engage(ctx: &mut Steer) {
                     let mid_x = foes.iter().map(|f| f.0).sum::<f32>() / foes.len().max(1) as f32;
                     let (vx_, vy_) = (mid_x, (top - CROSS_VIA_ABOVE).max(CROSS_VIA_TOP_Y)); // v0.61: lowered to the cap, the legs are still checked clear
                     let clear = |ax: f32, ay: f32, bx_: f32, by_: f32| path_clear(&foes, &foe_hot, ax, ay, bx_, by_, CROSS_BLOCKED);
-                    if top.is_finite()
-                        && vy_ >= CROSS_VIA_TOP_Y
-                        && value(tx, ty) > value(sx, sy) + OPEN_GAIN_MIN
-                        && !clear(sx, sy, tx, ty)
-                        && clear(sx, sy, vx_, vy_)
-                        && clear(vx_, vy_, tx, ty)
-                    {
-                        map.insert(creature, (tx, ty, now, Some((vx_, vy_))));
+                    if top.is_finite() && value(tx, ty) > value(sx, sy) + OPEN_GAIN_MIN {
+                        let direct = clear(sx, sy, tx, ty);
+                        if !direct && vy_ >= CROSS_VIA_TOP_Y && clear(sx, sy, vx_, vy_) && clear(vx_, vy_, tx, ty) {
+                            map.insert(creature, (tx, ty, now, Some((vx_, vy_))));
+                        } else if far_side && direct {
+                            map.insert(creature, (tx, ty, now, None));
+                        }
+                        if far_side && map.contains_key(&creature) {
+                            log::info!(
+                                "hf_elite_pilots: FARSIDE {creature:#x} at x {sx:.0} y {sy:.0}, enemies on x {}: crossing to {tx:.0} {ty:.0}{}",
+                                if group_side > 0.0 { "+" } else { "-" },
+                                if direct { String::new() } else { format!(" over the group ({vx_:.0} {vy_:.0})") }
+                            );
+                        }
                     }
                 }
             }
@@ -1175,8 +1219,11 @@ pub(super) unsafe fn rule_close(ctx: &mut Steer) {
         let wanted = (profile.standoff)(own_reach, f32::NAN, care, false).unwrap_or(0.0);
         let (dx, dy) = (sx - nearest_enemy_x, sy - nearest_enemy_y);
         let d = dx.hypot(dy);
-        if wanted.is_finite() && d > 1.0 && d < wanted {
-            let k = ((wanted - d) / RANGE_RAMP).min(1.0) * RANGE_WEIGHT;
+        // closing speed (> 0 when getting nearer), v1.38.6
+        let closing = if d > 1.0 { (-(ctx.vel_x * dx + ctx.vel_y * dy) / d).max(0.0) } else { 0.0 };
+        let ahead = if closing.is_finite() { d - closing * RANGE_LOOKAHEAD } else { d };
+        if wanted.is_finite() && d > 1.0 && ahead < wanted {
+            let k = ((wanted - ahead) / RANGE_RAMP).min(1.0) * RANGE_WEIGHT;
             rgx = dx / d * k;
             rgy = dy / d * k;
             if sy > GROUND_FLOOR_Y && rgy > 0.0 {
@@ -1188,6 +1235,29 @@ pub(super) unsafe fn rule_close(ctx: &mut Steer) {
     }
     ctx.rgx = rgx;
     ctx.rgy = rgy;
+    // v1.38.5, SIDE (see SIDE_LINE)
+    let mut sdx = 0.0f32;
+    let side = ctx.enemy_pos.first().map_or(0.0, |e| if e.0.is_finite() { e.0.signum() } else { 0.0 });
+    if !leaving
+        && !retreat
+        && profile.holds_range
+        && side != 0.0
+        && ctx.shells_in == 0
+        && ctx.missiles_on_us == 0
+        && !ctx.missile_close
+        && sx * side < 0.0
+        && ctx.enemy_pos.iter().all(|e| e.0.is_finite() && e.0 * side > 0.0)
+    {
+        let into = -sx * side; // how far into its own half
+        let ramp = ((SIDE_LINE + SIDE_RAMP - into) / SIDE_RAMP).clamp(0.0, SIDE_OVER);
+        if ramp > 0.0 {
+            let toward = (ctx.vel_x * side).max(0.0);
+            let k = ramp * SIDE_WEIGHT * (1.0 + toward / SIDE_BRAKE_SPEED);
+            sdx = -side * k;
+            px += sdx;
+        }
+    }
+    ctx.sdx = sdx;
     // v1.33.0, CTRACE: the course after each stage that can turn it, logged when it reverses (Stereosourcil, 18:05 log
     // combat 2 t 55.66: A1 turned left toward the missile against its own push, rule not identified).
     let mut ctrace: Vec<(&'static str, f32, f32)> = Vec::with_capacity(20);

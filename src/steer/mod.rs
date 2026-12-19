@@ -680,6 +680,7 @@ pub(super) struct Steer {
     pub(super) clx: f32,
     pub(super) rgx: f32,
     pub(super) rgy: f32,
+    pub(super) sdx: f32,
     pub(super) cly: f32,
     pub(super) heavy_close: bool,
     pub(super) ctrace: Vec<(&'static str, f32, f32)>,
@@ -764,7 +765,7 @@ pub(super) struct Steer {
     pub(super) threat_turn: bool,
     // rule_fast_thrust
     pub(super) fast_on: bool,
-    pub(super) rules: [(&'static str, f32, f32, u32); 20],
+    pub(super) rules: [(&'static str, f32, f32, u32); 21],
 }
 
 pub(crate) unsafe fn artillery_steer(creature: usize) {

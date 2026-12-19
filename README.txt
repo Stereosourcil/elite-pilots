@@ -1,4 +1,4 @@
-Elite Pilots (hf_elite_pilots) 1.38.2 - comportements des alliés IA pour HighFleet (Steam 1.163)
+Elite Pilots (hf_elite_pilots) 1.38.6 - comportements des alliés IA pour HighFleet (Steam 1.163)
 ==========================================================================
 
 Nécessite hf_ally (sans lui il n'y a pas d'alliés en combat) ; ne touche pas
@@ -2061,7 +2061,7 @@ behavior.json :
                           d'urgence (missiles, obus) partent toujours vers le
                           haut près du sol, vers le bas près du plafond et vers
                           l'intérieur près d'un bord.
-  ai_reload_stock         true/false (défaut true, 1.14.0) : true = la
+  ai_reload_stock         true/false (défaut false depuis 1.38.4) : true = la
                           modification de recharge de hf_ai (reload_rate_ally /
                           reload_rate_ai de hf_ai.json) est annulée : tous les
                           vaisseaux pilotés par l'IA, alliés comme ennemis, rechargent
@@ -2757,3 +2757,40 @@ Résultat 1.26.2 (log 15/12 17:11, 30 combats, même comportement que 1.26.1) : 
     que sa distance (0,8 x portée x prudence, max 2500), elle recule ; pleine force (4)
     300 u en dedans. Plus loin, ENGAGE et l'IA du jeu la ramènent. Visible dans « top ».
   - Standard ne change pas ; les esquives restent les mêmes pour les deux.
+
+1.38.3 (19/12) - Artillerie : traversée vers le côté vide (FARSIDE)
+  - Demande (log 21:43, A2 à +69 s) : « c'est un artilleur. Les ennemis sont regroupés sur
+    un côté de l'arène, il doit alors aller de l'autre côté ». Il restait coincé entre
+    les ennemis et le mur droit.
+  - Artillerie : tous les ennemis à au moins 200 u dans une moitié de l'arène, l'allié dans
+    la même moitié, aucun obus en approche ni missile verrouillé sur lui : il traverse vers
+    le meilleur point de l'autre moitié (le plus loin des ennemis). Tout droit si le chemin
+    est libre, sinon par un point au-dessus du groupe ; abandon si le chemin se bloque,
+    au bout de 12 s ou une fois arrivé.
+  - Les esquives restent prioritaires ; Standard ne change pas.
+  - Log : FARSIDE 0x.. at x .. y .., enemies on x +/-: crossing to .. .. (over the group).
+
+1.38.4 (19/12) - Recharge des IA : celle de hf_ai par défaut
+  - ai_reload_stock passe à false par défaut : les vitesses de recharge de hf_ai.json
+    (reload_rate_ally / reload_rate_ai) s'appliquent aux IA alliées et ennemies.
+    true remet la vitesse du jeu (1.0).
+
+1.38.5 (19/12) - Artillerie : garde son côté (SIDE)
+  - Demande (log 22:07, A2 à 22:08:20) : « il aurait dû rester sur le côté gauche. Il n'est
+    pas censé se retrouver à cet emplacement ». Il glissait vers le centre, poussé par
+    l'écartement (SPACE) et l'approche (MOVE).
+  - Artillerie : tous les ennemis dans une moitié de l'arène, l'allié dans l'autre, aucun obus
+    en approche ni missile verrouillé sur lui : il reste à au moins 200 u du centre de son
+    côté. Poussée vers son côté dès 300 u avant cette limite (5 à la limite, jusqu'à 7,5
+    au-delà), plus forte s'il va vite vers le centre.
+  - Les esquives passent avant ; Standard ne change pas. Poussée affichée SIDE dans les logs.
+
+1.38.6 (19/12) - Artillerie : tient sa distance plus tôt
+  - Demande (log 22:13) : A1 en Artillerie est passé de 1800 à 630 u de l'ennemi en 10 s
+    environ (100 u/s), touché à 100 -> 75 %, puis parti à 66 %. Le cap du jeu l'attirait et
+    RANGE arrivait trop tard (2 à 1124 u, 4 seulement à 900 u).
+  - Sous sa distance + 400 u, la part du cap du jeu qui va vers l'ennemi le plus proche est
+    retirée (il garde sa part de côté).
+  - RANGE compte la distance qu'il aura dans 1,5 s à sa vitesse d'approche, et pèse 6 au
+    lieu de 4.
+  - Les esquives ne changent pas ; Standard ne change pas.
