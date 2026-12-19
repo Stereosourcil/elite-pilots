@@ -1,0 +1,1736 @@
+//! Missiles: sidestep, room, commitment, beam, last-second break, flares, MBEAM, SALVO, missile and own missile guards.
+//! Split out of lib.rs (v1.38.0): each function is one numbered rule of the steering tick, run in order by
+//! steer::artillery_steer; what a rule leaves for the later ones is kept in `Steer`.
+
+#![allow(unused_mut, unused_variables, unused_assignments)]
+
+use super::*;
+
+/// Both sides blocked: the blocked axis is taken out of the side kept, if this much is left.
+pub(crate) const MBEAM_KEEP: f32 = 0.3;
+/// v1.14.4 (log 11/12 21:28: an ally destroyed at 100 % after MBEAM turned it 180 degrees 0.6 s before the missile,
+/// 140 -> 58 u/s; another hit at 74 u/s after a turn 2.5 s before): within this many seconds of the missile the side
+/// is never changed; a blocked axis is only taken out. Stereosourcil's own turnarounds all ended 2 s or more before impact.
+pub(crate) const MBEAM_LOCK_SECONDS: f32 = 2.0;
+/// v1.16.5 (Stereosourcil, 4 corrections on the 10:14 log, 2 allies lost: MBEAM followed the slide down into the missile's
+/// way, or toward the enemies; "il fallait remonter", "partir à droite... ça éloigne des ennemis"): a new missile's
+/// side is (after the blocked sides) the one away from the nearest enemy within MBEAM_FOE_DISTANCE when the two sides
+/// differ by at least MBEAM_FOE_COS along it, else the upper one when the beam is at least MBEAM_UP_MIN vertical, else
+/// the slide. Inside the lock a fresh choice keeps a slide of MBEAM_LOCK_SLIDE u/s or more (no turnaround then).
+pub(crate) const MBEAM_FOE_DISTANCE: f32 = 1500.0;
+pub(crate) const MBEAM_FOE_COS: f32 = 0.25;
+pub(crate) const MBEAM_UP_MIN: f32 = 0.3;
+/// v1.21.8 (Stereosourcil, 20:48 log combat 1 +18.6 s: "prends aussi en compte la direction et où était le missile"): a new
+/// MBEAM side goes first behind the missile's aim: the side opposite the way its heading leads the line of sight, when
+/// that lead is at least this sine (~10 degrees) and the missile flies at MBEAM_LEAD_MIN_SPEED or more. A homing
+/// missile aiming ahead of the ship has to turn the whole way back (why "behind its aim").
+pub(crate) const MBEAM_LEAD_SIN: f32 = 0.17;
+pub(crate) const MBEAM_LEAD_MIN_SPEED: f32 = 50.0;
+/// v1.17.2: no longer used (a fresh choice inside the lock keeps the slide again, as in 1.14.4).
+#[allow(dead_code)]
+pub(crate) const MBEAM_LOCK_SLIDE: f32 = 150.0;
+/// v1.23.1 (autotest 14/12 22:42 log, 15 battles): missiles come from above (launched near y -1900). Allies' MBEAM
+/// beams pointing down (side y > 0.3) were hit 7 / 38, up 2 / 30; at the missile's end a ship going down was hit
+/// 9 / 39 (player 7 / 36), going up 1 / 27 (player 2 / 24). A fresh or salvo side pointing down more than this
+/// (y grows downward) takes the other side when that one is not blocked (why "not down").
+/// v1.23.6 (Stereosourcil, 15/12: "il faut que ce soit relatif, pas nécessairement en haut"): the test battle's enemies come
+/// from above and launch fast, so "down" there meant "running away along the missile's arrival". The limit now applies
+/// along the direction from the missile's launch point (where it was first seen) to the ship, whatever its
+/// orientation; world down only when the launch point is unknown (why "not away").
+/// v1.24.2: 1.23.6 was dead: the beam is square to the missile -> ship line, which runs from the launch point, so its
+/// part along launch -> ship stayed near 0 ("not away" 2 times in 30 battles of the 09:56 log, "not down" 33-43 per 15
+/// before; allies' missiles hit 18 / 166 vs 14 / 229). Now vertical and relative: a side going more than this toward
+/// the launch point's opposite height (down when the launch point is above the ship, up when below, MBEAM_ORIGIN_DY
+/// 100 u of height gap at least) takes the other side; world down when the launch point is unknown or level.
+/// v1.24.3 (Stereosourcil, 15/12): back to 1.23.1's world "not down". 1.24.2 (10:39 + 10:45 logs, 30 battles): allies hit by
+/// 22 % of missiles (night 6 %), 18 % with free engines (night 3 %); 46 of 61 "not away" flips sent the ally down
+/// (launch point stored below it). Missiles pass under their target more often than over it (MTRACK 4090 / 2635), so
+/// the launch height does not explain why "not down" works: the launch-point code (MISSILE_ORIGINS) is removed.
+pub(crate) const MBEAM_DOWN_MAX: f32 = 0.5;
+// v1.23.3 (autotest 14/12 23:15 log): 31 of 44 GGUARD starts came while MBEAM's side pointed at a close gun about to
+// fire (allies then hit by 28 % of near shells at 83 u/s). A side within CLOSE_GUN_DEG of `close_gun` counts as
+// blocked for MBEAM, like the enemy group (why "enemy group").
+/// v1.17.2 (11:11 log: A2 under 5 missiles took a new side for each one in its last 1.5 s, down-right, up, up-left,
+/// down-right, its slide fell from 211 u/s to nothing and it was destroyed; its first side was 9 degrees off Stereosourcil's
+/// course): a new missile within this long (s) of the last MBEAM tick belongs to the same salvo and keeps its beam
+/// direction (the side of the new missile's beam nearer to it).
+pub(crate) const MBEAM_SALVO_GAP: f64 = 0.5;
+/// v1.30.0 (Stereosourcil, 22:04 log combat 2, 22:06:58: A1 slid +145 u/s across the missile, MBEAM chose "behind its aim" 2.97 s
+/// out, the ship braked 185 -> 63 u/s and was hit at 32 u/s, 100 -> 69 %): a fresh side that reverses the slide is only
+/// taken when the turnaround can end before the missile, 2 x |slide| / MBEAM_TURN_DECEL + MBEAM_TURN_MARGIN seconds
+/// (stop, then the same speed the other way; that ship braked ~117 u/s per second); else the slide is kept, unless an
+/// edge blocks it (why "too late to turn").
+pub(crate) const MBEAM_TURN_DECEL: f32 = 110.0;
+pub(crate) const MBEAM_TURN_MARGIN: f32 = 0.5;
+/// v1.34.0, MBEAM hold (Stereosourcil, 18:37 log, A2 hit by a salvo's 2nd missile at 49.86 s: the beam turned 45 deg
+/// in its last second following the missile's line of sight and A2 fell from 152 to 50 u/s): a ship already crossing
+/// the missile's line at this speed (u/s) toward the beam side keeps flying straight along its velocity at full power.
+pub(crate) const MBEAM_HOLD_ACROSS: f32 = 100.0;
+/// v1.35.1 (Stereosourcil's correction, 19:00 log combat 1 +11.0 s, A1: "missile verouillé très proche, danger soudain,
+/// partir en travers en larguant des flares"): MBEAM took the left ("slide" at -3 u/s) toward the wall, then the 1.31.1
+/// curve bent it down toward the missile coming from below (61 deg from it); his course was the other side, right
+/// and up. Under this slide (u/s) the side is the one with more room (dodge_room_along, MBEAM_ROOM_GAP u more), else
+/// the one away from the missile's height.
+pub(crate) const MBEAM_SLIDE_MIN: f32 = 40.0;
+pub(crate) const MBEAM_ROOM_GAP: f32 = 150.0;
+/// v1.35.1: the curve never closes on the missile by more than this (sine, about 12 deg).
+pub(crate) const MBEAM_CURVE_CLOSING: f32 = 0.2;
+/// v1.34.0: per ship, (missile body, last tick held, hold start, across speed at the start), for the MBEAM hold lines.
+pub(crate) static MBEAM_HOLDS: Mutex<Option<HashMap<usize, (usize, f64, f64, f32)>>> = Mutex::new(None);
+/// v1.31.1 (Stereosourcil's correction, 17/12 17:35 log combat 3 +8.7 s: "il se dirige proche d'un ennemi"): a side is
+/// blocked when the ship's path that way (own velocity + MBEAM_TURN_DECEL across, every 0.25 s up to
+/// MBEAM_FOE_PATH_SECONDS) comes within MBEAM_FOE_CLEAR of an enemy and closer than it is now (by MBEAM_FOE_CLOSER).
+/// Replaces the enemy-group centre test, which sat in empty space between enemies on both sides.
+pub(crate) const MBEAM_FOE_PATH_SECONDS: f32 = 2.5;
+pub(crate) const MBEAM_FOE_CLEAR: f32 = 400.0;
+pub(crate) const MBEAM_FOE_CLOSER: f32 = 50.0;
+/// v1.31.1 (same correction: "continuer son sens de glissade en faisant un virage, pas un demi-tour serré"): at
+/// MBEAM_CURVE_SPEED or more, the beam course stays within MBEAM_CURVE_DEG of the velocity, turned toward the chosen
+/// side; recomputed each tick, it makes a curve that keeps the speed instead of a square brake.
+pub(crate) const MBEAM_CURVE_SPEED: f32 = 100.0;
+pub(crate) const MBEAM_CURVE_DEG: f32 = 60.0;
+/// ship -> (missile body, side +1/-1, time, beam x, beam y): the side kept for one missile; v1.17.2: the beam's world
+/// direction is kept for the whole salvo
+pub(crate) static MBEAM_SIDES: Mutex<Option<HashMap<usize, (usize, f32, f64, f32, f32)>>> = Mutex::new(None);
+pub(crate) static MISSILE_BEAM: AtomicBool = AtomicBool::new(true);
+// v0.21 also turned half the blocked push back toward the middle: it sent retreating ships back at the enemies
+// (5 losses in 10 fights), so v0.22 slides along the boundary only, as v0.20 did.
+/// Several missiles at once (v0.42): the soonest one decides the break, the others count for this share.
+pub(crate) const MISSILE_OTHERS_SHARE: f32 = 0.3;
+/// A missile break leading toward the enemy group takes the other side of the missile's path while the ship is
+/// within this (sine of the angle) of the path; further off, crossing the path would be worse.
+pub(crate) const MISSILE_FLIP_OFF_PATH: f32 = 0.35;
+/// A locked missile's sidestep builds up over its last this-many seconds before impact.
+pub(crate) const MISSILE_BREAK_SECONDS: f32 = 2.0;
+/// Closing speeds below this count as this (a missile turning around is still a threat).
+pub(crate) const MISSILE_MIN_CLOSING: f32 = 200.0;
+/// v1.21.3: the missile sidestep takes the side the ship will be on at impact, looking at most this far ahead.
+pub(crate) const MISSILE_SIDE_LOOKAHEAD_MAX: f32 = 3.0;
+/// v1.14.1: a locked missile arriving within MISSILE_GUARD_SECONDS, the final course is never within
+/// MISSILE_GUARD_DEG of the direction to it (at +73.9 s the course went straight up at the missile, 0.9 s away); it is
+/// turned to the edge of that cone, on the side it already leans. The ground guard still comes after. Log: MGUARD.
+pub(crate) const MISSILE_GUARD_SECONDS: f32 = 2.0;
+pub(crate) const MISSILE_GUARD_DEG: f32 = 60.0;
+/// v1.21.5 (OWNM): after its own missile launch, this long (s) with the course kept this far (deg) from its target.
+pub(crate) const OWN_MISSILE_SECONDS: f64 = 1.5;
+pub(crate) const OWN_MISSILE_DEG: f32 = 60.0;
+/// Waypoint the game stores after every steering stage, hf_ai's included (read only, for the log; v0.59).
+/// Stray missiles (v0.58): an enemy missile locked on another ship counts when its straight path passes within
+/// half the ship's size plus STRAY_MARGIN in the next STRAY_HORIZON seconds.
+pub(crate) const STRAY_HORIZON: f32 = 2.0;
+pub(crate) const STRAY_MARGIN: f32 = 150.0;
+/// v1.35.2: a missile not locked on the ship: under this offset (u) from its path the side follows the slide.
+pub(crate) const STRAY_SIDE_MIN: f32 = 10.0;
+/// v1.35.3: a friendly missile is dodged like a stray, except the ship's own launch of the last this many seconds while
+/// it is within ALLIED_MISSILE_OWN_DISTANCE u.
+pub(crate) const ALLIED_MISSILE_OWN_SECONDS: f64 = 0.5;
+pub(crate) const ALLIED_MISSILE_OWN_DISTANCE: f32 = 300.0;
+/// Last-second break (v0.67): a locked missile closer than this (seconds) takes the whole push, along its sidestep
+/// (OPEN and the flight diluted it: a break of 9 against 6 + 3 sent an ally straight on into the missile).
+pub(crate) const LAST_BREAK_SECONDS: f32 = 1.0;
+/// Beam (v0.68): a locked missile still more than this (seconds) away turns the whole course across its flight path
+/// (an ally fled straight ahead of three chasing missiles for 10 s, x 400 to x 1100, and took 27 %).
+pub(crate) const BEAM_SECONDS: f32 = 2.0;
+/// Beam: an enemy group on one side costs that side this much room (units).
+pub(crate) const BEAM_FOES_PENALTY: f32 = 400.0;
+/// Commitment (v0.68): the missile sidestep keeps its side this long; a flip only for a missile reaching the ship
+/// BREAK_SWITCH_LEAD s sooner than the one that chose it (it swung up/down every second under three missiles).
+pub(crate) const BREAK_COMMIT_SECONDS: f64 = 1.5;
+pub(crate) const BREAK_SWITCH_LEAD: f64 = 0.7;
+/// Horizontal break (v0.68): in the last second, a break crossing the missile's path at least this much (sine of the
+/// angle) is turned flat; otherwise it leans halfway toward flat while crossing at least BREAK_FLAT_MIN_CROSS (a heavy
+/// ship answers sideways much faster than up or down).
+pub(crate) const BREAK_FLAT_CROSS: f32 = 0.75;
+pub(crate) const BREAK_FLAT_MIN_CROSS: f32 = 0.5;
+/// Missile breaks (v0.69): never upward once the climb lookahead is above this (was the ceiling, from the position:
+/// an ally broke up from y -880 and still climbed at 150 u/s into the ceiling when the missiles came).
+pub(crate) const MISSILE_UP_LIMIT_Y: f32 = -1300.0;
+/// v0.72: a missile sidestep with less room than this toward its side takes the other side while the missile is
+/// still at least MISSILE_CROSS_SECONDS away; the flat last-second break needs BREAK_FLAT_MIN_ROOM (was 350).
+pub(crate) const MISSILE_SIDE_MIN_ROOM: f32 = 600.0;
+pub(crate) const MISSILE_CROSS_SECONDS: f32 = 1.2;
+pub(crate) const BREAK_FLAT_MIN_ROOM: f32 = 600.0;
+/// v0.73: below this speed the last-second break starts EARLY_BREAK_SECONDS before impact; the beam never takes the
+/// side whose direction points to the enemy group (cosine above BEAM_FOES_COS).
+pub(crate) const EARLY_BREAK_SPEED: f32 = 60.0;
+pub(crate) const EARLY_BREAK_SECONDS: f32 = 2.0;
+pub(crate) const BREAK_MOTION_SPEED: f32 = 40.0;
+/// v0.80: the missile dodge keeps its side, and goes the way the ship moves, from this long before impact (the player
+/// holds one direction from 2.5 s to 1 s, then boosts).
+pub(crate) const MISSILE_HOLD_SECONDS: f32 = 2.5;
+/// v0.83: the speed under which an orbit boosts, and how far a missile must be for that boost.
+/// v0.88: the missile hold (MHOLD) lets its side go once that side crosses the soonest missile's path at less than this
+/// sine (30 degrees): the hold was on in 61 % of the missile hits against 23 % of the dodges.
+pub(crate) const HOLD_MIN_CROSS: f32 = 0.5;
+/// v0.90 missile lock, from the player's missile dodges (301 in 9 logs): those he dodged ended square across the
+/// missile's path (sine 0.82, against 0.54 for those that hit), after one clear turn. From MISSILE_LOCK_SECONDS
+/// before impact the break takes the whole course, its direction chosen once and kept until the missile is gone
+/// (unless it loses its room or stops crossing the path at LOCK_MIN_CROSS); the boost still waits for
+/// MISSILE_BOOST_SECONDS. With a missile locked, the course never turns more than 90 degrees from the motion
+/// (TURN at cosine TURN_MISSILE_COS).
+/// v0.94 (closed-loop dodge study, 1000 situations in the arena, missile model checked on 41 real MTRACK tracks): from
+/// 3.5 s (was 2.5: 8 % hit at a 60-unit radius against 15 %), the side kept but the direction square across the
+/// missile's CURRENT path every frame (MISSILE_LOCK_FOLLOW; a fixed direction: 16 %), never switched to the side the
+/// ship already moves to (MISSILE_MOTION_SIDE; with it: 55 %, the v0.93 dodge 61 %), no lean toward the missile
+/// (MISSILE_LEAN). In the logs: 0 hits in 6 missiles met moving away from their path, 5 in 22 met crossing it.
+pub(crate) const MISSILE_LOCK_SECONDS: f32 = 3.5;
+pub(crate) const MISSILE_LOCK_FOLLOW: bool = true;
+pub(crate) const MISSILE_MOTION_SIDE: bool = false;
+pub(crate) const MISSILE_LEAN: f32 = 0.0; // v0.80-v0.93: -0.2 (toward the missile)
+pub(crate) const LOCK_MIN_CROSS: f32 = 0.5;
+pub(crate) const LOCK_SAME_MISSILE: f64 = 1.0;
+/// v1.5 (MWIDE), from the player: with 3 locked missiles or more he flies at 149 u/s (103 without) on turns of 417
+/// units of radius (17 degrees/s), the allies at 115 u/s on 285 units (21 degrees/s); per missile he was hit 3-4 %
+/// whatever their number, the allies 5.7 % with one, 9.2 % with two, 13 % with four or more. Two locked missiles or
+/// more due within MWIDE_SECONDS: the course leads the motion by MWIDE_LEAD_SIN/COS (30 degrees) on one side, chosen
+/// once (room, away from the enemy group and the missiles) and kept while that side stays clear (a flip at most every
+/// MWIDE_FLIP_SECONDS), with the sprint; the episode ends MWIDE_GAP_SECONDS after the last tick with two.
+pub(crate) const MWIDE_SECONDS: f32 = 4.0;
+pub(crate) const OVERDRIVE_MISSILE_TEMPERATURE: f32 = 300.0;
+/// v1.11.0 (MDASH, Stereosourcil: "j'aurais foncé tout droit en larguant les flares"): under two locked missiles or more, one
+/// straight line at full power (sprint, boost, overdrive) with the flares, in place of v1.5's wide turn (MWIDE), which
+/// flipped its side twice in 2 s in that log while the ship slowed from 175 to 57 u/s. The line is the current
+/// heading when it is clear, else the own-side-up way out, else the clearest of the headings turned by up to 90
+/// degrees; it is kept while clear and changed at most every MWIDE_FLIP_SECONDS.
+pub(crate) const MDASH_TURNS: [f32; 6] = [30.0, -30.0, 60.0, -60.0, 90.0, -90.0];
+/// v1.21.4: MDASH's line never heads within acos(MDASH_GUN_COS) (60 degrees) of a gun firing within MDASH_GUN_SECONDS.
+pub(crate) const MDASH_GUN_SECONDS: f32 = 1.5;
+pub(crate) const MDASH_GUN_COS: f32 = 0.5;
+pub(crate) const MWIDE_FLIP_SECONDS: f64 = 1.0;
+pub(crate) const MWIDE_GAP_SECONDS: f64 = 1.0;
+/// v1.16.4: no flare once the soonest missile is closer than this (s): a decoy dropped beside the ship pulls the
+/// missile into it (01:33 log: A2 dropped 18 flares down to 1.0 s, the missile swung to them and hit, 90 -> 68 %).
+pub(crate) const FLARE_LATE_SECONDS: f32 = 1.5;
+pub(crate) const FLARE_VOLLEY_MAX: u32 = 40;
+pub(crate) static FLARE_VOLLEY: AtomicU32 = AtomicU32::new(8);
+pub(crate) static FLARE_DODGE_SPEED: AtomicU32 = AtomicU32::new(0x42c8_0000); // 100.0
+/// v1.30.0: per ship, (end of the volley's missiles on the game clock, flares fired, flares wanted).
+pub(crate) static FLARE_VOLLEYS: Mutex<Option<HashMap<usize, (f64, u32, u32)>>> = Mutex::new(None);
+/// v1.35.0, SALVO (Stereosourcil's correction, 18:37 log combat 1 +76.8 s, A1 under 3 missiles 100-250 u apart: "booster
+/// dans la direction que j'ai choisi. 3 missiles certes, mais ils sont proches, il aurait esquivé les 3 en même temps.
+/// Pour être encore plus sûr, quelques flares"). A1 fled down-left along its slide into the missiles' height band and
+/// was hit (100 -> 69 %); his course went up, square across their common heading, on the side of their mean line A1
+/// was already on (about 140 u). Locked missiles due within SALVO_HORIZON s, at least SALVO_MIN of them, all within
+/// SALVO_SPREAD u of the soonest one and SALVO_HEADING_DEG of its heading, the soonest due within SALVO_START s: course
+/// square to their mean heading, side = where the ship is from their mean line (SALVO_OFFSET_MIN u; closer: its slide),
+/// never into an edge / the ground or toward an enemy within SALVO_FOE_DISTANCE (other side then), one boost even if
+/// it reverses, SALVO_FLARES flares. The direction is kept until the group has passed.
+pub(crate) const SALVO_HORIZON: f32 = 3.0;
+pub(crate) const SALVO_MIN: usize = 2;
+pub(crate) const SALVO_SPREAD: f32 = 350.0;
+pub(crate) const SALVO_HEADING_DEG: f32 = 30.0;
+pub(crate) const SALVO_START: f32 = 2.0;
+pub(crate) const SALVO_OFFSET_MIN: f32 = 30.0;
+pub(crate) const SALVO_FOE_DISTANCE: f32 = 600.0;
+pub(crate) const SALVO_FOE_COS: f32 = 0.7;
+pub(crate) const SALVO_BOOST_SECONDS: f64 = 1.0;
+/// Highest engine temperature the salvo boost starts from (the shot boost: 260; it stops at 320 either way).
+pub(crate) const SALVO_BOOST_MAX_START: f32 = 300.0;
+pub(crate) const SALVO_FLARES: u32 = 3;
+/// Per ship: (until, course x, y, last tick).
+pub(crate) static SALVOS: Mutex<Option<HashMap<usize, (f64, f32, f32, f64)>>> = Mutex::new(None);
+/// v1.5 (MKEEP / MBEND), one missile, from 309 ally missiles: 1.5 s before it arrived, a ship already crossing its path
+/// that kept its heading was hit 1.7 % of the time, 10.5 % when the dodge turned it; moving along the path or toward
+/// it: 8.5 % keeping within 45 degrees, 14.5 % turning more. From MKEEP_SECONDS, at MKEEP_MIN_SPEED or more: crossing
+/// the missile's path (sine MKEEP_CROSS) and not toward it, the motion is kept; else the break turns at most 45 degrees
+/// off the motion.
+pub(crate) const MKEEP_SECONDS: f32 = 1.5;
+pub(crate) const MKEEP_MIN_SPEED: f32 = 60.0;
+pub(crate) const MKEEP_CROSS: f32 = 0.5;
+pub(crate) const MBEND_COS: f32 = 0.707;
+pub(crate) const MBEND_SIN: f32 = 0.707;
+/// v1.5: room wanted along these headings (seconds at the ship's speed, + 150, at least BEAM_MIN_ROOM), and never
+/// within this cosine of the enemy group's direction.
+pub(crate) const MKEEP_ROOM_SECONDS: f32 = 1.2;
+pub(crate) const MKEEP_FOES_COS: f32 = 0.85;
+/// v1.5: per ship, the wide turn: (since, last tick with two missiles, side, last flip).
+/// v1.11.0 (MDASH): (since, last tick with two missiles, line x, line y, last change).
+pub(crate) static WIDE: Mutex<Option<HashMap<usize, (f64, f64, f32, f32, f64)>>> = Mutex::new(None);
+/// v0.68: per ship, the missile sidestep kept: (chosen at, expected impact clock of the missile that chose it, x, y).
+pub(crate) static BREAK_DIR: Mutex<Option<HashMap<usize, (f64, f64, f32, f32)>>> = Mutex::new(None);
+/// v0.69: per ship, the beam side kept during a missile chase: (last used at, x, y).
+pub(crate) static BEAM_SIDE: Mutex<Option<HashMap<usize, (f64, f32, f32)>>> = Mutex::new(None);
+/// v0.90: the missile escape locked per ship: (chosen at, expected impact, direction x, y).
+pub(crate) static ESCAPE: Mutex<Option<HashMap<usize, (f64, f64, f32, f32)>>> = Mutex::new(None);
+
+
+pub(super) unsafe fn rule_missile_sidestep(ctx: &mut Steer) {
+    let creature = ctx.creature;
+    let sy = ctx.sy;
+    let sx = ctx.sx;
+    let radius = ctx.radius;
+    let mut foes = std::mem::take(&mut ctx.foes);
+    let mut gap_dir = ctx.gap_dir;
+    let mut threats = std::mem::take(&mut ctx.threats);
+    // 3. Sidestep guided missiles locked on this ship.
+    let (mut mx, mut my) = (0.0f32, 0.0f32);
+    let mut missiles_on_us = 0u32;
+    let mut soonest_missile = f32::INFINITY;
+    let mut missile_urgency = 0.0f32;
+    // Locked on this ship at any distance (missile room, v0.32); the sidestep only counts those within range.
+    let mut missiles_tracking = 0u32;
+    let mut strays = 0u32;
+    // v1.0: missiles that let go of this ship and whose straight line still crosses it
+    let mut loose = 0u32;
+    // v0.68: (seconds to impact, flight axis x/y) of the soonest missile locked on this ship, at any distance
+    let mut chase: Option<(f32, f32, f32)> = None;
+    // v1.3: the soonest locked missile (body, x, y, vx, vy, seconds) for the MSIDE line
+    let mut msoon: Option<(usize, f32, f32, f32, f32, f32)> = None;
+    // v0.71: (seconds to impact, flight axis x/y, position x/y) of each locked missile under ELAN_MISSILE_SECONDS
+    let mut chasing: Vec<(f32, f32, f32, f32, f32)> = Vec::new();
+    // v0.69: where a climbing ship will be in CLIMB_LOOKAHEAD s, for the missile breaks
+    let (m_vx, m_vy) = ship_velocity(creature, read::<f64>(CLOCK), sx, sy);
+    let early_ly = sy + (if m_vy.is_finite() { m_vy.min(0.0) } else { 0.0 }) * CLIMB_LOOKAHEAD;
+    let m_speed = m_vx.hypot(m_vy);
+    // v0.68: flight axis of the missile that decides the break
+    let mut first_axis = (0.0f32, 0.0f32);
+    // (seconds to impact, flight direction x/y, sidestep x/y) of each missile within range
+    let mut breaks: Vec<(f32, f32, f32, f32, f32)> = Vec::new();
+    let mut flipped = 0u32;
+    let foes_mid = if foes.is_empty() {
+        (f32::NAN, f32::NAN)
+    } else {
+        let n = foes.len() as f32;
+        (foes.iter().map(|f| f.0).sum::<f32>() / n, foes.iter().map(|f| f.1).sum::<f32>() / n)
+    };
+    let missile_range = fload(&MISSILE_RANGE);
+    if missile_range > 0.0 {
+        let now = read::<f64>(CLOCK);
+        if let Ok(mut missiles) = MISSILES.try_lock() {
+            refresh_missiles(&mut missiles, now);
+            for (k, &(target, x, y, vx, vy, enemy)) in missiles.list.iter().enumerate() {
+                let locked = target == creature || (plausible(target) && read::<usize>(target + OFF_NODE_OWNER) == creature);
+                let (dx, dy) = (sx - x, sy - y);
+                let d = dx.hypot(dy);
+                if !locked {
+                    // Stray (v0.58): an enemy missile locked on someone else whose straight path crosses this ship
+                    // soon (one shot at the player went through an ally that never saw it).
+                    // v1.0: or one that targeted a friendly ship in the last MISSILE_MEMORY_SECONDS (this one: it
+                    // let go of it and flies on straight); the side flag alone is 0 on missiles.
+                    let body = missiles.bodies.get(k).copied().unwrap_or(0);
+                    let memory = if body != 0 { missiles.recent.iter().find(|e| e.0 == body).map(|e| e.1) } else { None };
+                    let speed2 = vx * vx + vy * vy;
+                    // v1.35.3: a friendly missile too (an ally was hit by another ally's missile, 18/12 17:14 log),
+                    // except this ship's own just launched (ALLIED_MISSILE_OWN_SECONDS)
+                    let allied = !enemy && memory.is_none();
+                    if allied && d < ALLIED_MISSILE_OWN_DISTANCE && missiles::recent_launch(creature, now, ALLIED_MISSILE_OWN_SECONDS).is_some() {
+                        continue;
+                    }
+                    // only ship missiles flying at an enemy ship (not interceptors chasing a missile)
+                    if allied && !(live_ship(target) && read::<f32>(target + OFF_SIDE) < 0.0) {
+                        continue;
+                    }
+                    if !(speed2 > 1.0) || !d.is_finite() {
+                        continue;
+                    }
+                    let t = (dx * vx + dy * vy) / speed2;
+                    if !(t > 0.0 && t < STRAY_HORIZON) {
+                        continue;
+                    }
+                    let miss = (dx - vx * t).hypot(dy - vy * t);
+                    if !(miss < radius * 0.5 + STRAY_MARGIN) {
+                        continue;
+                    }
+                    if memory == Some(creature) {
+                        loose += 1;
+                    } else {
+                        strays += 1;
+                    }
+                } else if d.is_finite() {
+                    missiles_tracking += 1;
+                    // v0.68: the soonest locked missile at any distance, and its flight axis (for the beam)
+                    if d >= 1.0 {
+                        let sp = vx.hypot(vy);
+                        let cl = if sp > 1.0 { (vx * dx + vy * dy) / d } else { 0.0 };
+                        let t = d / cl.max(MISSILE_MIN_CLOSING);
+                        let (ax_, ay_) = if sp > 50.0 { (vx / sp, vy / sp) } else { (dx / d, dy / d) };
+                        // v0.71: every locked missile coming soon, with its position (for the momentum checks)
+                        if t < ELAN_MISSILE_SECONDS && chasing.len() < 32 {
+                            chasing.push((t, ax_, ay_, x, y));
+                        }
+                        if chase.map_or(true, |c| t < c.0) {
+                            chase = Some((t, ax_, ay_));
+                            msoon = Some((missiles.bodies.get(k).copied().unwrap_or(0), x, y, vx, vy, t));
+                        }
+                    }
+                }
+                if !d.is_finite() || d < 1.0 || d > missile_range {
+                    continue;
+                }
+                missiles_on_us += 1;
+                let speed = vx.hypot(vy);
+                // seconds before it reaches the ship at its current closing speed
+                let closing = if speed > 1.0 { (vx * dx + vy * dy) / d } else { 0.0 };
+                let time_to_hit = d / closing.max(MISSILE_MIN_CLOSING);
+                if time_to_hit < soonest_missile {
+                    soonest_missile = time_to_hit;
+                }
+                // a little from the start, hard in the last moments: a missile is beaten by a late, sharp break
+                let far = 1.0 - d / missile_range;
+                let urgency = (1.0 - time_to_hit / MISSILE_BREAK_SECONDS).clamp(0.0, 1.0);
+                missile_urgency = missile_urgency.max(urgency);
+                let strength = 0.4 * far + 1.2 * urgency;
+                // across the missile's own flight path, on the side the ship is already on
+                // v1.21.3 (Stereosourcil's correction, 18:15 log combat 2 +8.4 s: A2 43 u left of a straight missile's path,
+                // sliding right at 71 u/s, broke left, stopped at 6 u/s and was hit 2 s later): the side where the
+                // ship will be at impact, its own slide included (up to MISSILE_SIDE_LOOKAHEAD_MAX s).
+                // v1.35.2 (Stereosourcil, 18/12 17:04 log, A2 0x41d818e0 destroyed at 8.2 s by a missile locked on the
+                // player: 75 u on one side of its path, the impact-point side fell on the path, roomy_normal took the
+                // far side and A2 crossed right in front of it). A missile not locked on this ship flies straight:
+                // dodge to the side the ship is on now; cross only when already clear by the stray margin at impact.
+                let unlocked_side = if !locked && speed > 50.0 {
+                    let (ux, uy) = (vx / speed, vy / speed);
+                    let now_off = ux * dy - uy * dx;
+                    let ahead = time_to_hit.clamp(0.0, MISSILE_SIDE_LOOKAHEAD_MAX);
+                    let pred = if m_vx.is_finite() && m_vy.is_finite() { ux * (dy + m_vy * ahead) - uy * (dx + m_vx * ahead) } else { now_off };
+                    let slide = if m_vx.is_finite() && m_vy.is_finite() { ux * m_vy - uy * m_vx } else { 0.0 };
+                    let clear = radius * 0.5 + STRAY_MARGIN;
+                    let (sign, why) = if pred.signum() != now_off.signum() && pred.abs() >= clear {
+                        (pred.signum(), "crossed clear")
+                    } else if now_off.abs() >= STRAY_SIDE_MIN {
+                        (now_off.signum(), "own side")
+                    } else if slide.abs() >= 1.0 {
+                        (slide.signum(), "slide")
+                    } else {
+                        (0.0, "room")
+                    };
+                    let allied = !enemy && !missiles.recent.iter().any(|e| e.0 == missiles.bodies.get(k).copied().unwrap_or(0));
+                    note_stray_side(creature, missiles.bodies.get(k).copied().unwrap_or(0), why, now_off, pred, time_to_hit, allied);
+                    Some((ux, uy, sign))
+                } else {
+                    None
+                };
+                let (mut nx, mut ny) = if let Some((ux, uy, sign)) = unlocked_side {
+                    if sign != 0.0 {
+                        (-uy * sign, ux * sign)
+                    } else {
+                        roomy_normal(ux, uy, sy)
+                    }
+                } else if speed > 50.0 {
+                    let (ux, uy) = (vx / speed, vy / speed);
+                    let ahead = time_to_hit.clamp(0.0, MISSILE_SIDE_LOOKAHEAD_MAX);
+                    let side = if m_vx.is_finite() && m_vy.is_finite() {
+                        ux * (dy + m_vy * ahead) - uy * (dx + m_vx * ahead)
+                    } else {
+                        ux * dy - uy * dx
+                    };
+                    if side.abs() > 0.05 * d {
+                        let sign = side.signum();
+                        (-uy * sign, ux * sign)
+                    } else {
+                        roomy_normal(ux, uy, sy)
+                    }
+                } else {
+                    roomy_normal(dx / d, dy / d, sy)
+                };
+                // v1.35.2: a side kept against a straight missile is never flipped across its path below; into the
+                // ground or the ceiling it only loses its vertical part (with some sideways part left).
+                let keep_side = unlocked_side.is_some_and(|u| u.2 != 0.0);
+                if keep_side {
+                    if ((sy > -500.0 && ny > 0.0) || ((sy < CEILING_Y || early_ly < MISSILE_UP_LIMIT_Y) && ny < -0.2)) && nx.abs() >= 0.3 {
+                        (nx, ny) = (nx.signum(), 0.0);
+                    }
+                }
+                // Never toward the launchers (v0.42): while the missile still flies roughly at the ship, a break that
+                // leads toward the enemy group takes the other side of its path (as perpendicular, as good).
+                if keep_side {
+                } else if let Some((gx_, gy_)) = gap_dir {
+                    // surrounded: break on the side of the way out (v0.50)
+                    if nx * gx_ + ny * gy_ < 0.0 {
+                        (nx, ny) = (-nx, -ny);
+                    }
+                } else if foes_mid.0.is_finite() && speed > 50.0 {
+                    let (ux, uy) = (vx / speed, vy / speed);
+                    let off_path = (ux * dy - uy * dx).abs() / d;
+                    // never flipped up when already high nor down when already low (v0.44): with the enemies below,
+                    // "away from them" sent a ship up into the ceiling, where it was destroyed
+                    let flip_ok = !(-ny < 0.0 && sy < SIDEWAYS_HIGH_Y) && !(-ny > 0.0 && sy > SIDEWAYS_LOW_Y);
+                    if flip_ok && off_path < MISSILE_FLIP_OFF_PATH && nx * (foes_mid.0 - sx) + ny * (foes_mid.1 - sy) > 0.0 {
+                        (nx, ny) = (-nx, -ny);
+                        flipped += 1;
+                    }
+                }
+                // never break into the ground or the ceiling (v0.69: upward, from where the climb will take it)
+                if keep_side {
+                } else if (sy > -500.0 && ny > 0.0) || ((sy < CEILING_Y || early_ly < MISSILE_UP_LIMIT_Y) && ny < -0.2) {
+                    (nx, ny) = (-nx, -ny);
+                }
+                // v0.72: not toward a wall: with little room on that side and much more on the other, cross over
+                // while the missile is still far enough (an ally broke toward the side wall at 400 units, stopped)
+                if time_to_hit >= MISSILE_CROSS_SECONDS && !keep_side {
+                    let here = room_along(sx, sy, nx, ny);
+                    if here < MISSILE_SIDE_MIN_ROOM && room_along(sx, sy, -nx, -ny) > 2.0 * here.max(1.0) {
+                        (nx, ny) = (-nx, -ny);
+                    }
+                }
+                // v0.77: in the last MISSILE_BREAK_SECONDS, of the two sides across its path the one the ship already
+                // moves to (the player's way: at speed and across, never a reversal; the allies broke the other way at
+                // 1 s and stood still), unless that side leads to the enemy group or into a wall, the ground or high up
+                // v0.94: off (MISSILE_MOTION_SIDE): taking the side the ship moves to crosses the missile's path
+                if MISSILE_MOTION_SIDE && !keep_side && time_to_hit < MISSILE_HOLD_SECONDS && m_speed.is_finite() && m_speed >= BREAK_MOTION_SPEED && nx * m_vx + ny * m_vy < 0.0 {
+                    let (cx, cy) = (-nx, -ny);
+                    let toward = foes_mid.0.is_finite() && {
+                        let (gx_, gy_) = (foes_mid.0 - sx, foes_mid.1 - sy);
+                        let g = gx_.hypot(gy_);
+                        g > 1.0 && (cx * gx_ + cy * gy_) / g > BEAM_FOES_COS
+                    };
+                    // v0.78: the room it needs grows with its speed (1 s of its course on top)
+                    let blocked = room_along(sx, sy, cx, cy) < MISSILE_SIDE_MIN_ROOM + m_speed
+                        || (sy > -500.0 && cy > 0.0)
+                        || ((sy < CEILING_Y || early_ly < MISSILE_UP_LIMIT_Y) && cy < -0.2);
+                    if !toward && !blocked {
+                        (nx, ny) = (cx, cy);
+                    }
+                }
+                let (ux, uy) = if speed > 50.0 { (vx / speed, vy / speed) } else { (-dx / d, -dy / d) };
+                // v0.80: across, leaning a little TOWARD the missile (was away): the player crosses missiles nearly head-on
+                // v0.94: square across (MISSILE_LEAN 0; positive leans away from the missile)
+                breaks.push((time_to_hit, ux, uy, (nx + dx / d * MISSILE_LEAN) * strength, (ny + dy / d * MISSILE_LEAN) * strength));
+            }
+        }
+    }
+    // The soonest missile decides the break (v0.42): summing every missile's sidestep let a salvo from several
+    // directions cancel out into a soft drift, toward the launchers. The others count for MISSILE_OTHERS_SHARE.
+    if !breaks.is_empty() {
+        let first = breaks.iter().enumerate().min_by(|a, b| a.1 .0.partial_cmp(&b.1 .0).unwrap_or(std::cmp::Ordering::Equal)).map(|(i, _)| i).unwrap_or(0);
+        first_axis = (breaks[first].1, breaks[first].2);
+        for (i, &(_, ux, uy, px_, py_)) in breaks.iter().enumerate() {
+            let k = if i == first { 1.0 } else { MISSILE_OTHERS_SHARE };
+            mx += px_ * k;
+            my += py_ * k;
+            if threats.len() < 64 {
+                threats.push((ux, uy, px_ * k, py_ * k, true));
+            }
+        }
+    }
+    ctx.foes = foes;
+    ctx.gap_dir = gap_dir;
+    ctx.threats = threats;
+    ctx.mx = mx;
+    ctx.my = my;
+    ctx.missiles_on_us = missiles_on_us;
+    ctx.soonest_missile = soonest_missile;
+    ctx.missile_urgency = missile_urgency;
+    ctx.missiles_tracking = missiles_tracking;
+    ctx.strays = strays;
+    ctx.loose = loose;
+    ctx.chase = chase;
+    ctx.msoon = msoon;
+    ctx.chasing = chasing;
+    ctx.m_vx = m_vx;
+    ctx.m_vy = m_vy;
+    ctx.first_axis = first_axis;
+    ctx.flipped = flipped;
+}
+
+pub(super) unsafe fn rule_missile_room(ctx: &mut Steer) {
+    let leaving = ctx.leaving;
+    let sx = ctx.sx;
+    let sy = ctx.sy;
+    let mut missiles_tracking = ctx.missiles_tracking;
+    // 16. Missile room (v0.32): a missile is following the ship, even from far: go where there is room to break.
+    let (mut rx, mut ry) = (0.0f32, 0.0f32);
+    let room_weight = fload(&ROOM_WEIGHT);
+    if room_weight > 0.0 && !leaving && missiles_tracking > 0 {
+        let (tx, ty) = (sx.clamp(-ROOM_X, ROOM_X), sy.clamp(ROOM_HIGH_Y, ROOM_LOW_Y));
+        let (dx, dy) = (tx - sx, ty - sy);
+        let d = dx.hypot(dy);
+        if d > 1.0 {
+            let k = (d / ROOM_RAMP).min(1.0);
+            rx = dx / d * k;
+            ry = dy / d * k;
+        }
+    }
+    ctx.missiles_tracking = missiles_tracking;
+    ctx.rx = rx;
+    ctx.ry = ry;
+    ctx.room_weight = room_weight;
+}
+
+pub(super) unsafe fn rule_missile_box(ctx: &mut Steer) {
+    let mut gap_dir = ctx.gap_dir;
+    let mut my = ctx.my;
+    let mut mx = ctx.mx;
+    let mut chase = ctx.chase;
+    let mut first_axis = ctx.first_axis;
+    let mut ry = ctx.ry;
+    let mut rx = ctx.rx;
+    // 17. A missile sidestep that leads away from the maneuvering box (v0.38) would pin the ship in a corner: the
+    // sidestep goes toward the box instead, as strong, with an engine boost once the missile is close.
+    let mut toward_room = false;
+    // Not when surrounded (v0.51): the sidestep keeps to the side of the way out.
+    // v0.69: never when the box lies toward the missile (an ally broke up into a missile coming down on it)
+    let room_into_missile = {
+        let (ux, uy) = if first_axis != (0.0, 0.0) { first_axis } else { chase.map_or((0.0, 0.0), |c| (c.1, c.2)) };
+        let r = rx.hypot(ry);
+        r > 1.0e-3 && -(rx * ux + ry * uy) / r > 0.5
+    };
+    if (rx != 0.0 || ry != 0.0) && gap_dir.is_none() && !room_into_missile {
+        let s = mx.hypot(my);
+        if s > 0.0 && mx * rx + my * ry < 0.0 {
+            let r = rx.hypot(ry);
+            mx = rx / r * s;
+            my = ry / r * s;
+            toward_room = true;
+        }
+    }
+    ctx.gap_dir = gap_dir;
+    ctx.my = my;
+    ctx.mx = mx;
+    ctx.chase = chase;
+    ctx.first_axis = first_axis;
+    ctx.ry = ry;
+    ctx.rx = rx;
+    ctx.toward_room = toward_room;
+}
+
+pub(super) unsafe fn rule_break_commit(ctx: &mut Steer) {
+    let creature = ctx.creature;
+    let profile = sheet(ctx.profile);
+    let sx = ctx.sx;
+    let sy = ctx.sy;
+    let retreat = ctx.retreat;
+    let mut foes = std::mem::take(&mut ctx.foes);
+    let mut my = ctx.my;
+    let mut mx = ctx.mx;
+    let mut soonest_missile = ctx.soonest_missile;
+    let mut first_axis = ctx.first_axis;
+    // 29. Commitment (v0.68): the missile sidestep keeps its side for BREAK_COMMIT_SECONDS; it only flips for a
+    // missile reaching the ship BREAK_SWITCH_LEAD s sooner than the one that chose it.
+    let mut break_held = false;
+    let mut hold_released = false;
+    {
+        let now = read::<f64>(CLOCK);
+        let s = mx.hypot(my);
+        if let Ok(mut g) = BREAK_DIR.try_lock() {
+            let m = g.get_or_insert_with(HashMap::new);
+            if m.len() > 64 {
+                m.retain(|_, v| (now - v.0).abs() < 30.0);
+            }
+            if s > 1.0e-3 && soonest_missile.is_finite() {
+                let impact = now + soonest_missile as f64;
+                let e = m.entry(creature).or_insert((f64::NEG_INFINITY, f64::INFINITY, 0.0, 0.0));
+                let fresh = now >= e.0 && now - e.0 < BREAK_COMMIT_SECONDS;
+                let flips = mx * e.2 + my * e.3 < 0.0;
+                // v0.72: the side is kept for the whole volley (refreshed while a missile is under
+                // MISSILE_BREAK_SECONDS); it only changes when it has no room left, or when a much sooner missile
+                // comes from the very side it leads to (it swapped sides in the last second under four missiles)
+                let volley = soonest_missile < MISSILE_HOLD_SECONDS; // v0.80: from 2.5 s (was 2)
+                let no_room = room_along(sx, sy, e.2, e.3) < BEAM_MIN_ROOM;
+                let into_new = -(e.2 * first_axis.0 + e.3 * first_axis.1) > 0.5;
+                // v0.88: the kept side no longer cuts across the soonest missile's path
+                let off_path = (first_axis.0 != 0.0 || first_axis.1 != 0.0)
+                    && (e.2 * first_axis.1 - e.3 * first_axis.0).abs() < HOLD_MIN_CROSS;
+                let must_switch = no_room || off_path || (impact < e.1 - BREAK_SWITCH_LEAD && into_new);
+                if fresh && flips && off_path && !no_room {
+                    hold_released = true;
+                }
+                if fresh && flips && !must_switch {
+                    // keep the side already taken, at today's strength
+                    mx = e.2 * s;
+                    my = e.3 * s;
+                    break_held = true;
+                    if volley {
+                        e.0 = now;
+                    }
+                } else if !fresh || flips {
+                    *e = (now, impact, mx / s, my / s);
+                } else if volley {
+                    e.0 = now;
+                    e.1 = impact;
+                }
+            }
+        }
+    }
+    let foes_center = if foes.is_empty() {
+        (f32::NAN, f32::NAN)
+    } else {
+        let n = foes.len() as f32;
+        (foes.iter().map(|f| f.0).sum::<f32>() / n, foes.iter().map(|f| f.1).sum::<f32>() / n)
+    };
+
+    // Artillerie: everything. Standard: dodging (when enabled) and getting underneath, plus the keep-away while
+    // falling back.
+    let keeps_away = profile.keeps_away || retreat;
+    let dodges = keeps_away || (profile.dodges)();
+    let flank_weight = fload(&FLANK_WEIGHT);
+    ctx.foes = foes;
+    ctx.my = my;
+    ctx.mx = mx;
+    ctx.soonest_missile = soonest_missile;
+    ctx.first_axis = first_axis;
+    ctx.break_held = break_held;
+    ctx.hold_released = hold_released;
+    ctx.foes_center = foes_center;
+    ctx.keeps_away = keeps_away;
+    ctx.dodges = dodges;
+    ctx.flank_weight = flank_weight;
+}
+
+pub(super) unsafe fn rule_beam(ctx: &mut Steer) {
+    let creature = ctx.creature;
+    let leaving = ctx.leaving;
+    let sy = ctx.sy;
+    let sx = ctx.sx;
+    let mut soonest_missile = ctx.soonest_missile;
+    let mut chase = ctx.chase;
+    let foes_center = ctx.foes_center;
+    let dodges = ctx.dodges;
+    let ly = ctx.ly;
+    let close_gun = ctx.close_gun;
+    let now_clock = ctx.now_clock;
+    let mut px = ctx.px;
+    let mut py = ctx.py;
+    let mut ctrace = std::mem::take(&mut ctx.ctrace);
+    let under_foes = |cx: f32, cy: f32| -> bool {
+        close_gun.is_none()
+            && foes_center.0.is_finite()
+            && sy > foes_center.1 + UNDER_FOES_DY
+            && cx * (foes_center.0 - sx).signum() >= UNDER_FOES_X
+            && cy > UNDER_FOES_CLIMB
+    };
+    let side_up = || -> Option<(f32, f32)> {
+        if close_gun.is_some() || !foes_center.0.is_finite() || ly < HIGH_GUARD_Y || sy <= foes_center.1 + UNDER_FOES_DY {
+            return None;
+        }
+        let side = if (sx - foes_center.0).abs() > 1.0 { (sx - foes_center.0).signum() } else { -sx.signum() };
+        let n = SIDE_UP_X.hypot(SIDE_UP_Y);
+        let (cx, cy) = (side * SIDE_UP_X / n, SIDE_UP_Y / n);
+        (room_along(sx, sy, cx, cy) >= BEAM_MIN_ROOM).then_some((cx, cy))
+    };
+    // 30. Beam (v0.68): a locked missile still more than BEAM_SECONDS away: the part of the course along its flight
+    // axis (fleeing ahead of it, or heading into it) is turned across it, on the side with the most room (an enemy
+    // group on a side costs it BEAM_FOES_PENALTY). A missile that has to turn loses speed and misses more often.
+    // v0.69: after the get-under push (it went past it), and the side taken is kept for the whole chase.
+    let mut beam = false;
+    let mut beam_up = false;
+    if dodges && !leaving {
+        if let Some((t, ux, uy)) = chase {
+            if t >= BEAM_SECONDS && soonest_missile >= BEAM_SECONDS {
+                let along = px * ux + py * uy;
+                let p = px.hypot(py);
+                if p > 1.0e-3 && along.abs() > 0.3 * p {
+                    let score = |nx: f32, ny: f32| {
+                        let mut r = room_along(sx, sy, nx, ny);
+                        if foes_center.0.is_finite() && nx * (foes_center.0 - sx) + ny * (foes_center.1 - sy) > 0.0 {
+                            r -= BEAM_FOES_PENALTY;
+                        }
+                        r
+                    };
+                    let (n1x, n1y) = (-uy, ux);
+                    let mut pick = if score(n1x, n1y) >= score(-n1x, -n1y) { (n1x, n1y) } else { (-n1x, -n1y) };
+                    if let Ok(mut g) = BEAM_SIDE.try_lock() {
+                        let m = g.get_or_insert_with(HashMap::new);
+                        if m.len() > 64 {
+                            m.retain(|_, v| (now_clock - v.0).abs() < 30.0);
+                        }
+                        if let Some(&(at, kx_, ky_)) = m.get(&creature) {
+                            if now_clock >= at && now_clock - at < 3.0 {
+                                // the candidate on the side kept, unless that side has no room left
+                                let kept = if n1x * kx_ + n1y * ky_ >= 0.0 { (n1x, n1y) } else { (-n1x, -n1y) };
+                                if room_along(sx, sy, kept.0, kept.1) >= BEAM_MIN_ROOM {
+                                    pick = kept;
+                                }
+                            }
+                        }
+                        // v0.73: never the side leading to the enemy group, unless the other one has no room
+                        // (the beam sent an ally toward the launchers, and its break then had to reverse)
+                        if foes_center.0.is_finite() {
+                            let (gx_, gy_) = (foes_center.0 - sx, foes_center.1 - sy);
+                            let g = gx_.hypot(gy_);
+                            if g > 1.0
+                                && (pick.0 * gx_ + pick.1 * gy_) / g > BEAM_FOES_COS
+                                && room_along(sx, sy, -pick.0, -pick.1) >= BEAM_MIN_ROOM
+                            {
+                                pick = (-pick.0, -pick.1);
+                            }
+                        }
+                        // v1.11.0: never under the enemies: on its own side and up when that still crosses the path
+                        if under_foes(pick.0, pick.1) {
+                            if let Some(u) = side_up() {
+                                if (u.0 * uy - u.1 * ux).abs() >= 0.5 {
+                                    pick = u;
+                                    beam_up = true;
+                                }
+                            }
+                        }
+                        m.insert(creature, (now_clock, pick.0, pick.1));
+                    }
+                    let (nx, ny) = pick;
+                    let a = along.abs();
+                    px = px - along * ux + nx * a;
+                    py = py - along * uy + ny * a;
+                    beam = true;
+                }
+            }
+        }
+    }
+    ctrace.push(("beam30", px, py));
+    // Near the ceiling, never push further up.
+    if ly < CEILING_Y && py < 0.0 {
+        py = 0.0;
+    }
+    // Near a side edge, never push further out.
+    if (sx > EDGE_X && px > 0.0) || (sx < -EDGE_X && px < 0.0) {
+        px = 0.0;
+    }
+    ctx.soonest_missile = soonest_missile;
+    ctx.chase = chase;
+    ctx.px = px;
+    ctx.py = py;
+    ctx.ctrace = ctrace;
+    ctx.beam = beam;
+    ctx.beam_up = beam_up;
+}
+
+pub(super) unsafe fn rule_last_break(ctx: &mut Steer) {
+    // 28. Last-second break (v0.67): a locked missile under LAST_BREAK_SECONDS away takes the whole push.
+    let mut last_break = false;
+    // v1.5: the missile flight rules taken this tick (log tags)
+    let mut wide: Option<f32> = None;
+    let mut mkeep = false;
+    let mut mbend = false;
+    let mut flare_note: Option<(u32, f32)> = None;
+    // v1.17.1 (Stereosourcil, 01:33 log combat 6 +65.8 s: the flares dropped beside A2 drew the missile into it; hf_ai's
+    // ai_flares, allies true, bursts at 400 u, about 1.7 s, and its flares took 30 -> 12 there while this mod dropped
+    // 3): inside FLARE_LATE_SECONDS of a locked missile no launcher of the ship fires, this mod's or hf_ai's call.
+    let mut flare_hold = false;
+    // v1.30.0, flare volleys (see FLARE_VOLLEY_SECONDS): replace 1.16.2's flares from 5 s out under two missiles and
+    ctx.last_break = last_break;
+    ctx.wide = wide;
+    ctx.mkeep = mkeep;
+    ctx.mbend = mbend;
+    ctx.flare_note = flare_note;
+    ctx.flare_hold = flare_hold;
+}
+
+pub(super) unsafe fn rule_breaks_and_flares(ctx: &mut Steer) {
+    let creature = ctx.creature;
+    let leaving = ctx.leaving;
+    let sy = ctx.sy;
+    let sx = ctx.sx;
+    let mut shots = std::mem::take(&mut ctx.shots);
+    let mut my = ctx.my;
+    let mut mx = ctx.mx;
+    let mut soonest_missile = ctx.soonest_missile;
+    let mut missiles_tracking = ctx.missiles_tracking;
+    let mut msoon = ctx.msoon;
+    let mut chasing = std::mem::take(&mut ctx.chasing);
+    let m_vy = ctx.m_vy;
+    let m_vx = ctx.m_vx;
+    let mut first_axis = ctx.first_axis;
+    let mut bx = ctx.bx;
+    let mut by = ctx.by;
+    let mut crossing = ctx.crossing;
+    let foes_center = ctx.foes_center;
+    let dodges = ctx.dodges;
+    let vel_y = ctx.vel_y;
+    let vel_x = ctx.vel_x;
+    let ly = ctx.ly;
+    let close_gun = ctx.close_gun;
+    let now_clock = ctx.now_clock;
+    let mut kx = ctx.kx_2;
+    let mut ky = ctx.ky_2;
+    let missile_weight = ctx.missile_weight;
+    let now_f = ctx.now_f;
+    let mut px = ctx.px;
+    let mut py = ctx.py;
+    let emergency = ctx.emergency;
+    let mut last_break = ctx.last_break;
+    let mut wide = ctx.wide;
+    let mut mkeep = ctx.mkeep;
+    let mut mbend = ctx.mbend;
+    let mut flare_note = ctx.flare_note;
+    let mut flare_hold = ctx.flare_hold;
+    let under_foes = |cx: f32, cy: f32| -> bool {
+        close_gun.is_none()
+            && foes_center.0.is_finite()
+            && sy > foes_center.1 + UNDER_FOES_DY
+            && cx * (foes_center.0 - sx).signum() >= UNDER_FOES_X
+            && cy > UNDER_FOES_CLIMB
+    };
+    let side_up = || -> Option<(f32, f32)> {
+        if close_gun.is_some() || !foes_center.0.is_finite() || ly < HIGH_GUARD_Y || sy <= foes_center.1 + UNDER_FOES_DY {
+            return None;
+        }
+        let side = if (sx - foes_center.0).abs() > 1.0 { (sx - foes_center.0).signum() } else { -sx.signum() };
+        let n = SIDE_UP_X.hypot(SIDE_UP_Y);
+        let (cx, cy) = (side * SIDE_UP_X / n, SIDE_UP_Y / n);
+        (room_along(sx, sy, cx, cy) >= BEAM_MIN_ROOM).then_some((cx, cy))
+    };
+    // 1.5's flares in the wide turn. 1.17.1's late hold stays (no volley fires inside FLARE_LATE_SECONDS).
+    if flares::enabled() && missiles_tracking > 0 {
+        let now_f = read::<f64>(CLOCK);
+        let dodge_speed = fload(&FLARE_DODGE_SPEED);
+        let mut order: Vec<(f32, f32, f32)> = chasing.iter().map(|c| (c.0, c.3, c.4)).collect();
+        order.sort_by(|a, b| a.0.partial_cmp(&b.0).unwrap_or(std::cmp::Ordering::Equal));
+        let mut prev_t = f32::NEG_INFINITY;
+        // the first missile that cannot be dodged: (seconds, speed across its line), the missiles arriving with it,
+        // the dodgeable ones before it
+        let mut need: Option<(f32, f32)> = None;
+        let (mut group, mut dodged) = (0u32, 0u32);
+        for &(t, x, y) in &order {
+            let (dx_, dy_) = (sx - x, sy - y);
+            let d = dx_.hypot(dy_);
+            let across = if d > 1.0 && m_vx.is_finite() && m_vy.is_finite() { ((m_vx * dy_ - m_vy * dx_) / d).abs() } else { 0.0 };
+            let dodgeable = across >= dodge_speed && t - prev_t >= FLARE_DODGE_GAP;
+            prev_t = t;
+            match need {
+                None if dodgeable => dodged += 1,
+                None => {
+                    need = Some((t, across));
+                    group = 1;
+                }
+                Some((n, _)) if t - n < FLARE_DODGE_GAP => group += 1,
+                _ => {}
+            }
+        }
+        let per = FLARE_VOLLEY.load(Ordering::Relaxed);
+        let mut firing = false;
+        if let Ok(mut g) = FLARE_VOLLEYS.try_lock() {
+            let m = g.get_or_insert_with(HashMap::new);
+            if m.len() > 64 {
+                m.retain(|_, v| now_f - v.0 < 30.0);
+            }
+            let mut volley = m.get(&creature).copied();
+            let going = volley.is_some_and(|v| v.1 < v.2 && now_f < v.0);
+            if !going {
+                if let Some((n, across)) = need {
+                    let covered = volley.is_some_and(|v| now_f + (n as f64) <= v.0);
+                    if n < FLARE_VOLLEY_SECONDS && n >= FLARE_LATE_SECONDS && !covered && per > 0 {
+                        let want = (per * group).min(FLARE_VOLLEY_MAX);
+                        volley = Some((now_f + (n + FLARE_DODGE_GAP) as f64, 0, want));
+                        if DEBUG_LOG.load(Ordering::Relaxed) {
+                            log::info!(
+                                "hf_elite_pilots: FLAREVOLLEY {creature:#x} t {now_f:.2} | missile in {n:.2} s, crossed at {across:.0} u/s | {group} missile(s) with it, {dodged} dodgeable before | {want} flares"
+                            );
+                        }
+                    }
+                }
+            }
+            if let Some(mut v) = volley {
+                if v.1 < v.2 && now_f < v.0 && soonest_missile >= FLARE_LATE_SECONDS {
+                    let (tried, fired, left) = flares::release(creature);
+                    v.1 += fired;
+                    firing = true;
+                    if tried > 0 || fired > 0 {
+                        flare_note = Some((fired, left));
+                    }
+                }
+                m.insert(creature, v);
+            }
+        }
+        if !firing {
+            flare_hold = flares::hold(creature) > 0;
+        }
+    }
+    let mut break_flat = false;
+    let mut break_up = false;
+    let mut break_with_motion = false;
+    let mut break_other = false;
+    let mut locked = false;
+    let mut lock_followed = false;
+    // v0.73: a ship nearly at a standstill breaks from EARLY_BREAK_SECONDS (a heavy ship needs that long to get going;
+    // one hovered 10 s under contradicting pushes and was hit in place)
+    let vel_speed = vel_x.hypot(vel_y);
+    // v0.90: from MISSILE_LOCK_SECONDS (was LAST_BREAK_SECONDS, EARLY_BREAK_SECONDS when nearly stopped)
+    let break_window = MISSILE_LOCK_SECONDS.max(if vel_speed.is_finite() && vel_speed < EARLY_BREAK_SPEED { EARLY_BREAK_SECONDS } else { LAST_BREAK_SECONDS });
+    if dodges && soonest_missile < break_window {
+        let (mut dx, mut dy) = (mx, my);
+        // v0.73: already fast: of the two sides across the missile, the one going its way (it reversed in the last
+        // 0.8 s, stopped and was hit), unless that side has no room
+        // v0.94: off (MISSILE_MOTION_SIDE)
+        if MISSILE_MOTION_SIDE && vel_speed.is_finite() && vel_speed >= BREAK_MOTION_SPEED && dx * vel_x + dy * vel_y < 0.0 {
+            let n = dx.hypot(dy);
+            if n > 1.0e-3 && room_along(sx, sy, -dx / n, -dy / n) >= MISSILE_SIDE_MIN_ROOM + vel_speed {
+                (dx, dy) = (-dx, -dy);
+                break_with_motion = true;
+            }
+        }
+        // v0.68: turned flat (or halfway) when that still crosses the missile's path: sideways answers faster
+        let n0 = dx.hypot(dy);
+        let (ux, uy) = first_axis;
+        if n0 > 1.0e-3 && (ux != 0.0 || uy != 0.0) {
+            let mut side = if dx.abs() > 0.1 * n0 {
+                dx.signum()
+            } else if room_along(sx, sy, 1.0, 0.0) >= room_along(sx, sy, -1.0, 0.0) {
+                1.0
+            } else {
+                -1.0
+            };
+            let flat_room = room_along(sx, sy, side, 0.0) >= BREAK_FLAT_MIN_ROOM;
+            // v0.88: no room flat on its side: flat the other way when that has room, still crosses the missile's
+            // path and does not lead to the enemy group (a vertical break was in 28 % of the hits, 5 % of the dodges)
+            if !flat_room
+                && uy.abs() >= BREAK_FLAT_MIN_CROSS
+                && room_along(sx, sy, -side, 0.0) >= BREAK_FLAT_MIN_ROOM
+                && !(foes_center.0.is_finite() && {
+                    let (gx_, gy_) = (foes_center.0 - sx, foes_center.1 - sy);
+                    let g = gx_.hypot(gy_);
+                    g > 1.0 && -side * gx_ / g > BEAM_FOES_COS
+                })
+            {
+                side = -side;
+                (dx, dy) = (side * n0, 0.0);
+                break_other = true;
+            }
+            if break_other {
+                break_flat = true;
+            } else if flat_room && uy.abs() >= BREAK_FLAT_CROSS {
+                (dx, dy) = (side * n0, 0.0);
+                break_flat = true;
+            } else if flat_room {
+                let (hx, hy) = (dx / n0 + side * 0.5, dy / n0);
+                let h = hx.hypot(hy);
+                if h > 1.0e-3 && (ux * hy - uy * hx).abs() / h >= BREAK_FLAT_MIN_CROSS {
+                    (dx, dy) = (hx / h * n0, hy / h * n0);
+                    break_flat = true;
+                }
+            }
+        }
+        if sy > LOW_Y {
+            dy = -dy.abs();
+        } else if ly < CEILING_Y || (ly < MISSILE_UP_LIMIT_Y && dy < -0.2 * n0) {
+            dy = dy.abs(); // v0.69: not up while the climb is already taking it high
+        }
+        if sx > EDGE_X {
+            dx = -dx.abs();
+        } else if sx < -EDGE_X {
+            dx = dx.abs();
+        }
+        // v1.11.0: the break never takes the ship under the enemies: on its own side and up instead
+        {
+            let n = dx.hypot(dy);
+            if n > 1.0e-3 && under_foes(dx / n, dy / n) {
+                if let Some(u) = side_up() {
+                    (dx, dy) = (u.0 * n, u.1 * n);
+                    break_up = true;
+                }
+            }
+        }
+        // v0.90: the direction is chosen once per missile and kept (LOCK) while it still has room and still cuts
+        // across the missile's path; a missile due more than LOCK_SAME_MISSILE s off the locked one starts afresh
+        let n0 = dx.hypot(dy);
+        if n0 > 1.0e-3 {
+            let impact = now_clock + soonest_missile as f64;
+            if let Ok(mut g) = ESCAPE.try_lock() {
+                let m = g.get_or_insert_with(HashMap::new);
+                if m.len() > 64 {
+                    m.retain(|_, e| (now_clock - e.0).abs() < 30.0);
+                }
+                let mut kept = None;
+                if let Some(&(since, at, lock_x, lock_y)) = m.get(&creature) {
+                    let same = now_clock >= since && now_clock - since < 2.0 * MISSILE_LOCK_SECONDS as f64 && (impact - at).abs() < LOCK_SAME_MISSILE;
+                    let (ux, uy) = first_axis;
+                    let crosses = (ux == 0.0 && uy == 0.0) || (lock_x * uy - lock_y * ux).abs() >= LOCK_MIN_CROSS;
+                    let blocked = room_along(sx, sy, lock_x, lock_y) < BEAM_MIN_ROOM
+                        || (sy > LOW_Y && lock_y > 0.0)
+                        || ((ly < CEILING_Y || ly < MISSILE_UP_LIMIT_Y) && lock_y < -0.2);
+                    // v1.11.0: a side locked under the enemies is not kept
+                    if same && crosses && !blocked && !under_foes(lock_x, lock_y) {
+                        kept = Some((since, at, lock_x, lock_y));
+                    }
+                }
+                match kept {
+                    Some((since, at, lock_x, lock_y)) => {
+                        // v0.94: the side is kept, the direction follows the missile (this frame's break, square
+                        // across its current path) while it stays on that side
+                        let (fx_, fy_) = (dx / n0, dy / n0);
+                        let (kx, ky) = if MISSILE_LOCK_FOLLOW && fx_ * lock_x + fy_ * lock_y > 0.0 { (fx_, fy_) } else { (lock_x, lock_y) };
+                        if (kx - lock_x).abs() + (ky - lock_y).abs() > 0.05 {
+                            lock_followed = true;
+                        }
+                        (dx, dy) = (kx * n0, ky * n0);
+                        locked = true;
+                        // the impact estimate follows the missile
+                        m.insert(creature, (since, 0.5 * (at + impact), kx, ky));
+                    }
+                    None => {
+                        // v0.90b: never chosen toward the enemy group when the other side is clear (an ally broke
+                        // right into the launchers 300 units away and was destroyed)
+                        let (mut fx_, mut fy_) = (dx / n0, dy / n0);
+                        if foes_center.0.is_finite() {
+                            let (gx_, gy_) = (foes_center.0 - sx, foes_center.1 - sy);
+                            let g = gx_.hypot(gy_);
+                            let other_ok = room_along(sx, sy, -fx_, -fy_) >= BEAM_MIN_ROOM
+                                && !(sy > LOW_Y && -fy_ > 0.0)
+                                && !((ly < CEILING_Y || ly < MISSILE_UP_LIMIT_Y) && -fy_ < -0.2)
+                                && !(sx > EDGE_X && -fx_ > 0.0)
+                                && !(sx < -EDGE_X && -fx_ < 0.0);
+                            if g > 1.0 && (fx_ * gx_ + fy_ * gy_) / g > BEAM_FOES_COS && -(fx_ * gx_ + fy_ * gy_) / g <= BEAM_FOES_COS && other_ok {
+                                (fx_, fy_) = (-fx_, -fy_);
+                                (dx, dy) = (fx_ * n0, fy_ * n0);
+                            }
+                        }
+                        m.insert(creature, (now_clock, impact, fx_, fy_));
+                    }
+                }
+            }
+        }
+        // v1.5: several missiles (MWIDE: a wide committed turn at speed) or the last MKEEP_SECONDS of one (MKEEP: the
+        // motion kept when it already crosses the missile's path; MBEND: else at most 45 degrees off the motion)
+        if MISSILE_FLIGHT_RULES.load(Ordering::Relaxed) && !leaving && vel_speed.is_finite() && vel_speed >= MKEEP_MIN_SPEED {
+            let (hx, hy) = (vel_x / vel_speed, vel_y / vel_speed);
+            let n1 = dx.hypot(dy).max(1.0e-3);
+            let need_room = (vel_speed * MKEEP_ROOM_SECONDS + 150.0).max(BEAM_MIN_ROOM);
+            let clear = |cx: f32, cy: f32| -> bool {
+                let toward_foes = foes_center.0.is_finite() && {
+                    let (gx_, gy_) = (foes_center.0 - sx, foes_center.1 - sy);
+                    let g = gx_.hypot(gy_);
+                    g > 1.0 && (cx * gx_ + cy * gy_) / g > MKEEP_FOES_COS
+                };
+                !toward_foes
+                    && dodge_room_along(sx, sy, cx, cy) >= need_room
+                    && !(cy > 0.3 && sy > GROUND_FLOOR_Y - SLIDE_ROOM)
+                    && !(cy < -0.3 && ly < DODGE_HIGH_Y)
+            };
+            let soon = chasing.iter().filter(|c| c.0 < MWIDE_SECONDS).count();
+            let wide_state = WIDE.try_lock().ok().and_then(|g| g.as_ref().and_then(|m| m.get(&creature).copied()));
+            // an episode under way goes on through a short gap (one missile gone, the next one coming)
+            let wide_going = wide_state.is_some_and(|w| now_clock >= w.1 && now_clock - w.1 < MWIDE_GAP_SECONDS);
+            if soon >= 2 || (wide_going && soon >= 1) {
+                // v1.11.0 (MDASH): one straight line at full power, never under the enemies
+                // v1.21.4 (Stereosourcil's correction, 19:00 log combat 3 +7.9 s: "passer en travers des missiles en direction
+                // des ennemis qui s'apprêtent à tirer, c'est beaucoup trop dangereux. Mieux vaut s'écarter et laisser une
+                // petite traînée de flares"): never a line toward a gun firing within MDASH_GUN_SECONDS
+                let toward_gun = |cx: f32, cy: f32| {
+                    shots.iter().any(|g| g.tau.is_finite() && g.tau < MDASH_GUN_SECONDS && -(cx * g.ux + cy * g.uy) > MDASH_GUN_COS)
+                };
+                let clear_dash = |cx: f32, cy: f32| clear(cx, cy) && !under_foes(cx, cy) && !toward_gun(cx, cy);
+                // a line's worth: its room, minus heading for the enemy group or for the missiles
+                let worth = |cx: f32, cy: f32| -> f32 {
+                    let mut v = dodge_room_along(sx, sy, cx, cy).min(1500.0);
+                    if foes_center.0.is_finite() {
+                        let (gx_, gy_) = (foes_center.0 - sx, foes_center.1 - sy);
+                        let g = gx_.hypot(gy_);
+                        if g > 1.0 {
+                            v -= 600.0 * ((cx * gx_ + cy * gy_) / g).max(0.0);
+                        }
+                    }
+                    for c in chasing.iter().filter(|c| c.0 < MWIDE_SECONDS) {
+                        let (mdx, mdy) = (c.3 - sx, c.4 - sy);
+                        let md = mdx.hypot(mdy);
+                        if md > 1.0 {
+                            v -= 400.0 * ((cx * mdx + cy * mdy) / md).max(0.0);
+                        }
+                    }
+                    v
+                };
+                let choose = || -> Option<(f32, f32)> {
+                    if clear_dash(hx, hy) {
+                        return Some((hx, hy));
+                    }
+                    if let Some(u) = side_up() {
+                        if clear_dash(u.0, u.1) {
+                            return Some(u);
+                        }
+                    }
+                    MDASH_TURNS
+                        .iter()
+                        .map(|&deg| {
+                            let (c, sn) = (deg.to_radians().cos(), deg.to_radians().sin());
+                            (hx * c - hy * sn, hx * sn + hy * c)
+                        })
+                        .filter(|&(cx, cy)| clear_dash(cx, cy))
+                        .max_by(|p, q| worth(p.0, p.1).partial_cmp(&worth(q.0, q.1)).unwrap_or(std::cmp::Ordering::Equal))
+                };
+                let (since, mut line, mut changed) = match wide_state {
+                    Some(w) if wide_going => (w.0, Some((w.2, w.3)), w.4),
+                    _ => (now_clock, None, f64::NEG_INFINITY),
+                };
+                let may_change = !(now_clock >= changed && now_clock - changed < MWIDE_FLIP_SECONDS);
+                if line.map_or(true, |l| !clear_dash(l.0, l.1) && may_change) {
+                    if let Some(c) = choose() {
+                        if line.is_some() {
+                            changed = now_clock;
+                        }
+                        line = Some(c);
+                    }
+                }
+                if let Some((wx, wy)) = line {
+                    if clear(wx, wy) {
+                        (dx, dy) = (wx * n1, wy * n1);
+                        wide = Some(1.0);
+                        boost::request(creature, now_clock);
+                    }
+                    if let Ok(mut g) = WIDE.try_lock() {
+                        let m = g.get_or_insert_with(HashMap::new);
+                        if m.len() > 64 {
+                            m.retain(|_, w| (now_clock - w.1).abs() < 30.0);
+                        }
+                        // the last tick with two missiles or more (the episode ends MWIDE_GAP_SECONDS after it)
+                        let last_two = if soon >= 2 { now_clock } else { wide_state.map_or(now_clock, |w| w.1) };
+                        m.insert(creature, (since, last_two, wx, wy, changed));
+                    }
+                }
+                // v1.5 (FLARES): its own flares here; v1.30.0: the flare volleys do it (see FLARE_VOLLEY_SECONDS)
+            } else if soonest_missile < MKEEP_SECONDS {
+                if let Some((_, mx_, my_, mvx_, mvy_, _)) = msoon {
+                    let ms = mvx_.hypot(mvy_);
+                    let crossing = ms > 50.0 && (hx * mvy_ - hy * mvx_).abs() / ms >= MKEEP_CROSS && hx * (mx_ - sx) + hy * (my_ - sy) <= 0.0;
+                    if crossing && clear(hx, hy) {
+                        (dx, dy) = (hx * n1, hy * n1);
+                        mkeep = true;
+                    } else {
+                        let (bx, by) = (dx / n1, dy / n1);
+                        if hx * bx + hy * by < MBEND_COS {
+                            let turn = if hx * by - hy * bx >= 0.0 { 1.0 } else { -1.0 };
+                            let (rx_, ry_) = (hx * MBEND_COS - hy * MBEND_SIN * turn, hx * MBEND_SIN * turn + hy * MBEND_COS);
+                            if clear(rx_, ry_) {
+                                (dx, dy) = (rx_ * n1, ry_ * n1);
+                                mbend = true;
+                            }
+                        }
+                    }
+                }
+            }
+        }
+        let n = dx.hypot(dy);
+        if n > 1.0e-3 {
+            let mag = px.hypot(py).max(missile_weight.max(1.0));
+            px = dx / n * mag;
+            py = dy / n * mag;
+            last_break = true;
+            // v1.6: breaking from missiles (wide turn included), the sprint's engines may go past full power while
+            // under OVERDRIVE_MISSILE_TEMPERATURE (under missiles the player flew 179 u/s, the allies 115)
+            boost::allow_overdrive(creature, now_clock, 0.1, OVERDRIVE_MISSILE_TEMPERATURE);
+            // v0.90: the boost keeps to the last MISSILE_BOOST_SECONDS (the player boosts 1.2 to 1.5 s before)
+            if soonest_missile < MISSILE_BOOST_SECONDS {
+                boost::request(creature, now_clock);
+            }
+        }
+    }
+    // v0.90: the locked break is not smoothed either
+    let emergency = emergency || last_break;
+    ctx.shots = shots;
+    ctx.my = my;
+    ctx.mx = mx;
+    ctx.soonest_missile = soonest_missile;
+    ctx.missiles_tracking = missiles_tracking;
+    ctx.msoon = msoon;
+    ctx.chasing = chasing;
+    ctx.first_axis = first_axis;
+    ctx.bx = bx;
+    ctx.by = by;
+    ctx.crossing = crossing;
+    ctx.kx_2 = kx;
+    ctx.ky_2 = ky;
+    ctx.px = px;
+    ctx.py = py;
+    ctx.last_break = last_break;
+    ctx.wide = wide;
+    ctx.mkeep = mkeep;
+    ctx.mbend = mbend;
+    ctx.flare_note = flare_note;
+    ctx.flare_hold = flare_hold;
+    ctx.break_flat = break_flat;
+    ctx.break_up = break_up;
+    ctx.break_with_motion = break_with_motion;
+    ctx.break_other = break_other;
+    ctx.locked = locked;
+    ctx.lock_followed = lock_followed;
+    ctx.break_window = break_window;
+    ctx.emergency_2 = emergency;
+}
+
+pub(super) unsafe fn rule_mbeam(ctx: &mut Steer) {
+    let creature = ctx.creature;
+    let leaving = ctx.leaving;
+    let sy = ctx.sy;
+    let sx = ctx.sx;
+    let pf_vy = ctx.pf_vy;
+    let mut foes = std::mem::take(&mut ctx.foes);
+    let mut enemy_pos = std::mem::take(&mut ctx.enemy_pos);
+    let mut msoon = ctx.msoon;
+    let mut bx = ctx.bx;
+    let mut by = ctx.by;
+    let mut spy = ctx.spy;
+    let dodges = ctx.dodges;
+    let vel_y = ctx.vel_y;
+    let vel_x = ctx.vel_x;
+    let ly = ctx.ly;
+    let close_gun = ctx.close_gun;
+    let mut ctrace = std::mem::take(&mut ctx.ctrace);
+    let mut ex = ctx.ex_2;
+    let mut ey = ctx.ey_2;
+    let mut locked = ctx.locked;
+    let mut ny = ctx.ny;
+    let mut nx = ctx.nx;
+    let mut shell_tap = ctx.shell_tap;
+    let mut beam_shell = ctx.beam_shell;
+    let anti_bad = |x: f32, y: f32| {
+        (x > 0.3 && sx > ARENA_X - DODGE_WALL_MIN)
+            || (x < -0.3 && sx < -ARENA_X + DODGE_WALL_MIN)
+            || (y > 0.3 && down_blocked(sy, pf_vy))
+            || (y < -0.3 && ly < DODGE_HIGH_Y)
+    };
+    // 48. v1.14.3, MBEAM (see MBEAM_SECONDS): square across the soonest locked missile's line, Stereosourcil's way.
+    let mut mbeam = false;
+    if MISSILE_BEAM.load(Ordering::Relaxed) && dodges && !leaving {
+        if let Some((body, mx_, my_, mvx_, mvy_, mt)) = msoon {
+            let (dx, dy) = (sx - mx_, sy - my_);
+            let d = dx.hypot(dy);
+            if mt.is_finite() && mt < MBEAM_SECONDS && d.is_finite() && d > 1.0 {
+                let (ux, uy) = (dx / d, dy / d); // from the missile to the ship
+                let perp = |side: f32| (-uy * side, ux * side);
+                // v1.31.1: the path that way comes close to an enemy (see MBEAM_FOE_CLEAR)
+                let (pvx, pvy) = if vel_x.is_finite() && vel_y.is_finite() { (vel_x, vel_y) } else { (0.0, 0.0) };
+                let toward_group = |x: f32, y: f32| {
+                    enemy_pos.iter().any(|&(ex, ey)| {
+                        let now_d = (ex - sx).hypot(ey - sy);
+                        if !now_d.is_finite() {
+                            return false;
+                        }
+                        let mut t = 0.25f32;
+                        while t <= MBEAM_FOE_PATH_SECONDS + 1.0e-3 {
+                            let a = 0.5 * MBEAM_TURN_DECEL * t * t;
+                            let (qx, qy) = (sx + pvx * t + x * a, sy + pvy * t + y * a);
+                            let dd = (ex - qx).hypot(ey - qy);
+                            if dd < MBEAM_FOE_CLEAR && dd < now_d - MBEAM_FOE_CLOSER {
+                                return true;
+                            }
+                            t += 0.25;
+                        }
+                        false
+                    })
+                };
+                // v1.23.3: toward a close gun about to fire is blocked too (see MBEAM_DOWN_MAX's note)
+                let toward_gun = |x: f32, y: f32| {
+                    close_gun.map_or(false, |(gx_, gy_)| {
+                        let (tx, ty) = (gx_ - sx, gy_ - sy);
+                        let g = tx.hypot(ty);
+                        g > 1.0 && (x * tx + y * ty) / g > CLOSE_GUN_DEG.to_radians().cos()
+                    })
+                };
+                let blocked = |side: f32| {
+                    let (x, y) = perp(side);
+                    anti_bad(x, y) || toward_group(x, y) || toward_gun(x, y)
+                };
+                let now_b = read::<f64>(CLOCK);
+                let slide = if vel_x.is_finite() && vel_y.is_finite() { vel_x * -uy + vel_y * ux } else { 0.0 };
+                let locked = mt < MBEAM_LOCK_SECONDS;
+                let mut side = if slide >= 0.0 { 1.0 } else { -1.0 };
+                let mut why: Option<&'static str> = Some("new missile");
+                // v1.16.5: away from the nearest enemy, else up, else the slide (see MBEAM_FOE_DISTANCE)
+                if !locked {
+                    let (px1, py1) = perp(1.0);
+                    let near = foes
+                        .iter()
+                        .filter(|f| f.2.is_finite() && f.2 > 1.0 && f.2 < MBEAM_FOE_DISTANCE)
+                        .min_by(|a, b| a.2.partial_cmp(&b.2).unwrap_or(std::cmp::Ordering::Equal));
+                    let toward = near.map_or(0.0, |f| (px1 * (f.0 - sx) + py1 * (f.1 - sy)) / f.2);
+                    let mv = mvx_.hypot(mvy_);
+                    let lead = if mv.is_finite() && mv >= MBEAM_LEAD_MIN_SPEED { (mvx_ * px1 + mvy_ * py1) / mv } else { 0.0 };
+                    if lead.abs() >= MBEAM_LEAD_SIN {
+                        side = if lead > 0.0 { -1.0 } else { 1.0 };
+                        why = Some("behind its aim");
+                    } else if toward.abs() >= MBEAM_FOE_COS {
+                        side = if toward > 0.0 { -1.0 } else { 1.0 };
+                        why = Some("away from enemy");
+                    } else if py1.abs() >= MBEAM_UP_MIN {
+                        side = if py1 < 0.0 { 1.0 } else { -1.0 };
+                        why = Some("up");
+                    } else if slide.abs() < MBEAM_SLIDE_MIN {
+                        // v1.35.1: no real slide: the side with more room, else away from the missile's height
+                        let (r1, r2) = (dodge_room_along(sx, sy, px1, py1), dodge_room_along(sx, sy, -px1, -py1));
+                        if (r1 - r2).abs() >= MBEAM_ROOM_GAP {
+                            side = if r1 > r2 { 1.0 } else { -1.0 };
+                            why = Some("more room");
+                        } else {
+                            // y grows downward: uy > 0 = the missile is above the ship
+                            side = if py1 * uy > 0.0 { 1.0 } else { -1.0 };
+                            why = Some("away from its height");
+                        }
+                    } else {
+                        why = Some("slide");
+                    }
+                }
+                if let Ok(mut g) = MBEAM_SIDES.try_lock() {
+                    let m = g.get_or_insert_with(HashMap::new);
+                    if m.len() > 64 {
+                        m.retain(|_, v| (now_b - v.2).abs() < 5.0);
+                    }
+                    if let Some(&(b, s_, at, bx, by)) = m.get(&creature) {
+                        if now_b >= at && now_b - at < MBEAM_SALVO_GAP {
+                            if b == body {
+                                side = s_;
+                                why = None;
+                            } else {
+                                // v1.17.2: same salvo, same way
+                                let (px1, py1) = perp(1.0);
+                                side = if px1 * bx + py1 * by >= 0.0 { 1.0 } else { -1.0 };
+                                why = Some("salvo");
+                            }
+                        }
+                    }
+                    // v1.23.1: never steeply down when the other side is free (see MBEAM_DOWN_MAX)
+                    // v1.24.3: 1.23.6 / 1.24.2's launch-point version removed (see MBEAM_DOWN_MAX)
+                    let spy = perp(side).1;
+                    if !locked && why.is_some() && spy > MBEAM_DOWN_MAX && !blocked(-side) {
+                        side = -side;
+                        why = Some("not down");
+                    }
+                    // v1.14.4: a fresh choice inside the lock keeps the slide (no turnaround); later, never changed
+                    if !locked && blocked(side) && !blocked(-side) {
+                        side = -side;
+                        why = Some(if anti_bad(perp(-side).0, perp(-side).1) { "edge" } else { "enemy close" });
+                    } else if !locked && anti_bad(perp(side).0, perp(side).1) && !anti_bad(perp(-side).0, perp(-side).1) {
+                        // v1.21.8 (Stereosourcil's correction, 20:48 log combat 1 +18.6 s, "pas droit vers les missiles"): an
+                        // edge is a hard block, the enemy group only a soft one. A1 at x 1460 kept "away from enemy"
+                        // into the wall (the other side led toward the group), its x was taken out and it climbed
+                        // straight at the missiles; it takes the side toward the group instead.
+                        side = -side;
+                        why = Some("edge");
+                    }
+                    // v1.30.0: no turnaround that ends after the missile (see MBEAM_TURN_DECEL)
+                    let slide_side = if slide >= 0.0 { 1.0 } else { -1.0 };
+                    if !locked
+                        && why.is_some()
+                        && side != slide_side
+                        && mt < 2.0 * slide.abs() / MBEAM_TURN_DECEL + MBEAM_TURN_MARGIN
+                        && !anti_bad(perp(slide_side).0, perp(slide_side).1)
+                    {
+                        side = slide_side;
+                        why = Some("too late to turn");
+                    }
+                    let (bx_, by_) = perp(side);
+                    m.insert(creature, (body, side, now_b, bx_, by_));
+                } else if !locked && blocked(side) && !blocked(-side) {
+                    side = -side;
+                } else if !locked && anti_bad(perp(side).0, perp(side).1) && !anti_bad(perp(-side).0, perp(-side).1) {
+                    side = -side;
+                }
+                if let Some(w) = why {
+                    if DEBUG_LOG.load(Ordering::Relaxed) {
+                        let (px_, py_) = perp(side);
+                        log::info!(
+                            "hf_elite_pilots: MBEAM {creature:#x} t {now_b:.2} side {px_:+.2} {py_:+.2} ({w}) | missile in {mt:.2} s at {d:.0} u | slide {slide:+.0} u/s{}",
+                            if locked { " | locked" } else { "" }
+                        );
+                    }
+                }
+                let (mut cx, mut cy) = perp(side);
+                if anti_bad(cx, cy) {
+                    // both sides blocked: the blocked axis out of the side kept
+                    let (kx_, ky_) = (if anti_bad(cx, 0.0) { 0.0 } else { cx }, if anti_bad(0.0, cy) { 0.0 } else { cy });
+                    let k = kx_.hypot(ky_);
+                    if k >= MBEAM_KEEP {
+                        (cx, cy) = (kx_ / k, ky_ / k);
+                    }
+                }
+                // v1.31.1: a curve from the velocity, not a square turn (see MBEAM_CURVE_SPEED)
+                let pv = pvx.hypot(pvy);
+                if pv >= MBEAM_CURVE_SPEED && mt >= MBEAM_LEAN_SECONDS {
+                    let (vx1, vy1) = (pvx / pv, pvy / pv);
+                    let ang = (vx1 * cy - vy1 * cx).atan2(vx1 * cx + vy1 * cy);
+                    let lim = MBEAM_CURVE_DEG.to_radians();
+                    if ang.abs() > lim {
+                        let r = lim * ang.signum();
+                        let (qx, qy) = (vx1 * r.cos() - vy1 * r.sin(), vx1 * r.sin() + vy1 * r.cos());
+                        // never within 30 degrees of the missile (MGUARD keeps its own 60-degree cone later)
+                        // v1.35.1: nor closing on it (see MBEAM_CURVE_CLOSING)
+                        if qx * ux + qy * uy > -0.87 && qx * ux + qy * uy >= -MBEAM_CURVE_CLOSING && !anti_bad(qx, qy) {
+                            (cx, cy) = (qx, qy);
+                        }
+                    }
+                }
+                // v1.34.0, hold the line (see MBEAM_HOLD_ACROSS): straight along the velocity, no lean, while it
+                // crosses fast enough toward the side and that way is free (no edge, enemy, close gun, nor the missile)
+                let across = slide * side;
+                let held = pv.is_finite() && pv > 1.0 && across >= MBEAM_HOLD_ACROSS && {
+                    let (vx1, vy1) = (pvx / pv, pvy / pv);
+                    vx1 * ux + vy1 * uy > -0.87 && !anti_bad(vx1, vy1) && !toward_group(vx1, vy1) && !toward_gun(vx1, vy1)
+                };
+                if held {
+                    (cx, cy) = (pvx / pv, pvy / pv);
+                } else if mt < MBEAM_LEAN_SECONDS {
+                    let a = MBEAM_LEAN_DEG.to_radians();
+                    let (lx_, ly_) = (cx * a.cos() - ux * a.sin(), cy * a.cos() - uy * a.sin());
+                    let l = lx_.hypot(ly_).max(1.0e-6);
+                    (cx, cy) = (lx_ / l, ly_ / l);
+                }
+                if DEBUG_LOG.load(Ordering::Relaxed) {
+                    if let Ok(mut g) = MBEAM_HOLDS.try_lock() {
+                        let m = g.get_or_insert_with(HashMap::new);
+                        if m.len() > 64 {
+                            m.retain(|_, e| (now_b - e.1).abs() < 10.0);
+                        }
+                        let last = m.get(&creature).copied().filter(|e| e.0 == body && now_b >= e.1 && now_b - e.1 < 0.3);
+                        if held && last.is_none() {
+                            log::info!(
+                                "hf_elite_pilots: MBEAM hold {creature:#x} t {now_b:.2} | missile in {mt:.2} s at {d:.0} u | across {across:+.0} u/s, speed {pv:.0} | course {cx:+.2} {cy:+.2}"
+                            );
+                        } else if !held {
+                            if let Some((_, _, t0, a0)) = last {
+                                log::info!(
+                                    "hf_elite_pilots: MBEAM hold end {creature:#x} t {now_b:.2} | held {:.2} s | across {a0:+.0} -> {across:+.0} u/s | missile in {mt:.2} s",
+                                    now_b - t0
+                                );
+                            }
+                        }
+                        if held {
+                            let t0 = last.map_or(now_b, |e| e.2);
+                            let a0 = last.map_or(across, |e| e.3);
+                            m.insert(creature, (body, now_b, t0, a0));
+                        } else {
+                            m.remove(&creature);
+                        }
+                    }
+                }
+                let n = nx.hypot(ny);
+                let n = if n.is_finite() && n > 1.0e-3 { n } else { 1.0 };
+                nx = cx * n;
+                ny = cy * n;
+                boost::full_power(creature, now_b, 0.2);
+                mbeam = true;
+                // v1.33.0 (Stereosourcil, 18:05 log combat 2 t 56.96: a rocket of an RSZO salvo hit A1 on its beam,
+                // engines 185 -> 1816 deg, the missile then hit): a shell or rocket about to pass through the ship
+                // gets a short boost along the beam when the beam carries the ship across its line, never a turn.
+                if let Some((miss, t, sdx, sdy)) = beam_shell {
+                    if cx * sdx + cy * sdy >= MBEAM_TAP_COS && boost::tap(creature, now_b, SHELL_TAP_BOOST_SECONDS) {
+                        boost::full_power(creature, now_b, SHELL_TAP_BOOST_SECONDS);
+                        shell_tap = true;
+                        if let Ok(mut g) = SHELL_TAPS.try_lock() {
+                            let m = g.get_or_insert_with(HashMap::new);
+                            let v0 = vel_x * sdx + vel_y * sdy;
+                            m.insert(creature, (0.0, now_b + SHELL_TAP_BOOST_SECONDS + SHELL_TAP_GAP, sdx, sdy, 0.0, 0.0, v0));
+                        }
+                        if DEBUG_LOG.load(Ordering::Relaxed) {
+                            log::info!(
+                                "hf_elite_pilots: SHELLTAP {creature:#x} t {now_b:.2} | beam | shell in {t:.2} s, miss {miss:.0} u | beam {cx:+.2} {cy:+.2} side {sdx:+.2} {sdy:+.2}"
+                            );
+                        }
+                    }
+                }
+            }
+        }
+    }
+    ctrace.push(("mbeam", nx, ny));
+    ctx.foes = foes;
+    ctx.enemy_pos = enemy_pos;
+    ctx.msoon = msoon;
+    ctx.bx = bx;
+    ctx.by = by;
+    ctx.spy = spy;
+    ctx.ctrace = ctrace;
+    ctx.ex_2 = ex;
+    ctx.ey_2 = ey;
+    ctx.locked = locked;
+    ctx.ny = ny;
+    ctx.nx = nx;
+    ctx.shell_tap = shell_tap;
+    ctx.beam_shell = beam_shell;
+    ctx.mbeam = mbeam;
+}
+
+pub(super) unsafe fn rule_salvo(ctx: &mut Steer) {
+    let creature = ctx.creature;
+    let leaving = ctx.leaving;
+    let sy = ctx.sy;
+    let sx = ctx.sx;
+    let pf_vy = ctx.pf_vy;
+    let mut enemy_pos = std::mem::take(&mut ctx.enemy_pos);
+    let mut missiles_tracking = ctx.missiles_tracking;
+    let mut chasing = std::mem::take(&mut ctx.chasing);
+    let dodges = ctx.dodges;
+    let vel_y = ctx.vel_y;
+    let vel_x = ctx.vel_x;
+    let ly = ctx.ly;
+    let cx_ = ctx.cx_2;
+    let cy_ = ctx.cy_2;
+    let mut ctrace = std::mem::take(&mut ctx.ctrace);
+    let mut ex = ctx.ex_2;
+    let mut ey = ctx.ey_2;
+    let mut ny = ctx.ny;
+    let mut nx = ctx.nx;
+    let anti_bad = |x: f32, y: f32| {
+        (x > 0.3 && sx > ARENA_X - DODGE_WALL_MIN)
+            || (x < -0.3 && sx < -ARENA_X + DODGE_WALL_MIN)
+            || (y > 0.3 && down_blocked(sy, pf_vy))
+            || (y < -0.3 && ly < DODGE_HIGH_Y)
+    };
+    // 55. v1.35.0, SALVO (see SALVO_HORIZON): one straight boost across a bunched missile salvo.
+    let mut salvo = false;
+    if MISSILE_BEAM.load(Ordering::Relaxed) && dodges && !leaving && sx.is_finite() && sy.is_finite() {
+        let now_v = read::<f64>(CLOCK);
+        let mut group: Vec<(f32, f32, f32, f32, f32)> = chasing.iter().copied().filter(|c| c.0.is_finite() && c.0 < SALVO_HORIZON).collect();
+        group.sort_by(|a, b| a.0.partial_cmp(&b.0).unwrap_or(std::cmp::Ordering::Equal));
+        let lead = group.first().copied();
+        if let Some(l) = lead {
+            let cos_max = SALVO_HEADING_DEG.to_radians().cos();
+            group.retain(|c| (c.3 - l.3).hypot(c.4 - l.4) <= SALVO_SPREAD && c.1 * l.1 + c.2 * l.2 >= cos_max);
+        }
+        let kept = SALVOS.try_lock().ok().and_then(|g| g.as_ref().and_then(|m| m.get(&creature).copied()));
+        let kept = kept.filter(|k| now_v < k.0 && now_v >= k.3 && now_v - k.3 < 0.5 && missiles_tracking > 0);
+        let mut chosen: Option<(f32, f32)> = kept.map(|k| (k.1, k.2));
+        let mut fresh = None;
+        if chosen.is_none() && group.len() >= SALVO_MIN && lead.is_some_and(|l| l.0 <= SALVO_START) {
+            let n = group.len() as f32;
+            let (hx, hy) = (group.iter().map(|c| c.1).sum::<f32>(), group.iter().map(|c| c.2).sum::<f32>());
+            let h = hx.hypot(hy);
+            let (cx_, cy_) = (group.iter().map(|c| c.3).sum::<f32>() / n, group.iter().map(|c| c.4).sum::<f32>() / n);
+            if h > 1.0e-3 {
+                let (hx, hy) = (hx / h, hy / h);
+                let (px1, py1) = (-hy, hx);
+                let offset = (sx - cx_) * px1 + (sy - cy_) * py1;
+                let slide = if vel_x.is_finite() && vel_y.is_finite() { vel_x * px1 + vel_y * py1 } else { 0.0 };
+                let mut side = if offset.abs() >= SALVO_OFFSET_MIN { offset.signum() } else if slide >= 0.0 { 1.0 } else { -1.0 };
+                let foe_way = |x: f32, y: f32| {
+                    enemy_pos.iter().any(|&(ex, ey)| {
+                        let (tx, ty) = (ex - sx, ey - sy);
+                        let d = tx.hypot(ty);
+                        d.is_finite() && d > 1.0 && d < SALVO_FOE_DISTANCE && (x * tx + y * ty) / d > SALVO_FOE_COS
+                    })
+                };
+                let bad = |sd: f32| anti_bad(px1 * sd, py1 * sd) || foe_way(px1 * sd, py1 * sd);
+                let mut why = if offset.abs() >= SALVO_OFFSET_MIN { "own side" } else { "slide" };
+                if bad(side) && !bad(-side) {
+                    side = -side;
+                    why = "blocked";
+                }
+                let until = now_v + group.iter().map(|c| c.0).fold(0.0f32, f32::max) as f64 + 0.3;
+                chosen = Some((px1 * side, py1 * side));
+                fresh = Some((until, offset, slide * side, why, group.len()));
+            }
+        }
+        if let Some((dx, dy)) = chosen {
+            let n = nx.hypot(ny);
+            let n = if n.is_finite() && n > 1.0e-3 { n } else { 1.0 };
+            nx = dx * n;
+            ny = dy * n;
+            salvo = true;
+            boost::full_power(creature, now_v, 0.2);
+            let until = fresh.map_or(kept.map_or(now_v + 1.0, |k| k.0), |f| f.0);
+            if let Ok(mut g) = SALVOS.try_lock() {
+                let m = g.get_or_insert_with(HashMap::new);
+                if m.len() > 64 {
+                    m.retain(|_, e| (now_v - e.3).abs() < 10.0);
+                }
+                m.insert(creature, (until, dx, dy, now_v));
+            }
+            if let Some((_, offset, across, why, count)) = fresh {
+                let boosted = boost::tap_from(creature, now_v, SALVO_BOOST_SECONDS, SALVO_BOOST_MAX_START);
+                if boosted {
+                    boost::full_power(creature, now_v, SALVO_BOOST_SECONDS);
+                    boost::allow_overdrive(creature, now_v, SALVO_BOOST_SECONDS, SALVO_BOOST_MAX_START + 20.0);
+                }
+                // a few flares: a flare volley of SALVO_FLARES (fired by 30.'s volley code from the next tick, never
+                // inside FLARE_LATE_SECONDS)
+                let mut flares_asked = 0;
+                if flares::enabled() {
+                    if let Ok(mut g) = FLARE_VOLLEYS.try_lock() {
+                        let m = g.get_or_insert_with(HashMap::new);
+                        let going = m.get(&creature).is_some_and(|v| v.1 < v.2 && now_v < v.0);
+                        if !going {
+                            m.insert(creature, (until, 0, SALVO_FLARES));
+                            flares_asked = SALVO_FLARES;
+                        }
+                    }
+                }
+                if DEBUG_LOG.load(Ordering::Relaxed) {
+                    let first = lead.map_or(f32::NAN, |l| l.0);
+                    log::info!(
+                        "hf_elite_pilots: SALVO {creature:#x} t {now_v:.2} | {count} missiles, first in {first:.2} s | course {dx:+.2} {dy:+.2} ({why}), offset {offset:+.0} u, across {across:+.0} u/s | boost {} | flares {flares_asked}",
+                        if boosted { "yes" } else { "no" }
+                    );
+                }
+            }
+        }
+    }
+    ctrace.push(("salvo", nx, ny));
+    ctx.enemy_pos = enemy_pos;
+    ctx.missiles_tracking = missiles_tracking;
+    ctx.chasing = chasing;
+    ctx.ctrace = ctrace;
+    ctx.ex_2 = ex;
+    ctx.ey_2 = ey;
+    ctx.ny = ny;
+    ctx.nx = nx;
+    ctx.salvo = salvo;
+}
+
+pub(super) unsafe fn rule_missile_guard(ctx: &mut Steer) {
+    let sx = ctx.sx;
+    let sy = ctx.sy;
+    let mut msoon = ctx.msoon;
+    let gx = ctx.gx_2;
+    let gy = ctx.gy_2;
+    let mut ctrace = std::mem::take(&mut ctx.ctrace);
+    let mut ny = ctx.ny;
+    let mut nx = ctx.nx;
+    // 45. v1.14.1, missile guard (see MISSILE_GUARD_SECONDS): the course never points at a missile about to arrive.
+    let mut mguard = false;
+    if let Some((_, mx_, my_, _, _, mt)) = msoon {
+        let (tx, ty) = (mx_ - sx, my_ - sy);
+        let d = tx.hypot(ty);
+        let n = nx.hypot(ny);
+        if mt.is_finite() && mt < MISSILE_GUARD_SECONDS && d.is_finite() && d > 1.0 && n.is_finite() && n > 1.0e-3 {
+            let (ux, uy) = (tx / d, ty / d);
+            let (cx, cy) = (nx / n, ny / n);
+            let cos = cx * ux + cy * uy;
+            let edge = MISSILE_GUARD_DEG.to_radians();
+            if cos > edge.cos() {
+                // the side the course already leans to (left or right of the missile direction); dead ahead: right
+                let side = if cx * uy - cy * ux > 0.0 { 1.0 } else { -1.0 };
+                let (c, sn) = (edge.cos(), edge.sin() * side);
+                // the missile direction turned by +-MISSILE_GUARD_DEG
+                let (gx, gy) = (ux * c + uy * sn, -ux * sn + uy * c);
+                nx = gx * n;
+                ny = gy * n;
+                mguard = true;
+            }
+        }
+    }
+    ctrace.push(("mguard", nx, ny));
+    ctx.msoon = msoon;
+    ctx.ctrace = ctrace;
+    ctx.ny = ny;
+    ctx.nx = nx;
+    ctx.mguard = mguard;
+}
+
+pub(super) unsafe fn rule_own_missile_guard(ctx: &mut Steer) {
+    let creature = ctx.creature;
+    let sx = ctx.sx;
+    let sy = ctx.sy;
+    let mut ctrace = std::mem::take(&mut ctx.ctrace);
+    let mut ny = ctx.ny;
+    let mut nx = ctx.nx;
+    // 51. v1.21.5, own missile guard (Stereosourcil: "le plus important c'est que l'allié n'aille pas dans la direction de son
+    // propre missile pendant un court moment, en direction de l'ennemi que son missile a verrouillé"; 19:44 log: an
+    // ally lost 19 % 1.3 s after a launch, no enemy missile or shell near): for OWN_MISSILE_SECONDS after its launch,
+    // the course stays OWN_MISSILE_DEG away from the direction of the launch's target. Before the ground guard only.
+    let mut ownm = false;
+    if let Some(target) = missiles::recent_launch(creature, read::<f64>(CLOCK), OWN_MISSILE_SECONDS) {
+        let t = if live_ship(target) {
+            target
+        } else if plausible(target) {
+            read::<usize>(target + OFF_NODE_OWNER)
+        } else {
+            0
+        };
+        if live_ship(t) {
+            let (tx, ty) = (read::<f32>(t + OFF_POS_X) - sx, read::<f32>(t + OFF_POS_Y) - sy);
+            let d = tx.hypot(ty);
+            let n = nx.hypot(ny);
+            if d.is_finite() && d > 1.0 && n.is_finite() && n > 1.0e-3 {
+                let (ux, uy) = (tx / d, ty / d);
+                let (cx, cy) = (nx / n, ny / n);
+                let edge = OWN_MISSILE_DEG.to_radians();
+                if cx * ux + cy * uy > edge.cos() {
+                    // the side the course already leans to; dead ahead: right
+                    let side = if cx * uy - cy * ux > 0.0 { 1.0 } else { -1.0 };
+                    let (c, sn) = (edge.cos(), edge.sin() * side);
+                    nx = (ux * c + uy * sn) * n;
+                    ny = (-ux * sn + uy * c) * n;
+                    ownm = true;
+                }
+            }
+        }
+    }
+    ctrace.push(("ownm", nx, ny));
+    ctx.ctrace = ctrace;
+    ctx.ny = ny;
+    ctx.nx = nx;
+    ctx.ownm = ownm;
+}

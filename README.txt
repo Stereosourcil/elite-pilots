@@ -1,4 +1,4 @@
-Elite Pilots (hf_elite_pilots) 1.37.0 - comportements des alliés IA pour HighFleet (Steam 1.163)
+Elite Pilots (hf_elite_pilots) 1.38.2 - comportements des alliés IA pour HighFleet (Steam 1.163)
 ==========================================================================
 
 Nécessite hf_ally (sans lui il n'y a pas d'alliés en combat) ; ne touche pas
@@ -2728,3 +2728,32 @@ Résultat 1.26.2 (log 15/12 17:11, 30 combats, même comportement que 1.26.1) : 
     trajectoire (« target turned ») ; retour au clic par clic.
   - Log : « AK-100 click: first click by click volley », « | click » et « clicks N » dans la
     ligne AK-100 fire control, DUMP start .. sure, DUMP end .. (miss / target turned).
+
+1.38.0 (19/12) - lib.rs découpé par fonctionnalité (aucun changement de comportement)
+  - lib.rs (7100 lignes) ne garde que les accroches et l'initialisation.
+  - Nouveaux fichiers : config.rs (réglages), game.rs (mémoire du jeu), projectiles.rs
+    (missiles, obus), enemy_guns.rs (canons ennemis), arena.rs (place dans l'arène).
+  - Le pilotage (artillery_steer) est dans steer/ : une fonction par règle numérotée,
+    appelées dans le même ordre qu'avant, rangées en placement.rs, missile_dodge.rs,
+    shell_dodge.rs, edges.rs, motion.rs et logs.rs.
+  - Le code des règles est recopié tel quel ; les constantes sont rangées à côté de
+    ce qui les utilise.
+
+1.38.1 (19/12) - Profils rangés dans profiles/ (aucun changement de comportement)
+  - Une fiche par profil : profiles/standard.rs et profiles/artillery.rs. Chaque fiche dit
+    ce qui distingue le profil : distance de combat, mise à distance, esquives, fuite, icône.
+  - Les règles de pilotage sont communes et lisent la fiche au lieu de tester « Artillerie ».
+  - Le bouton d'avant-combat passe au profil suivant de la liste : un nouveau profil
+    (Assassin plus tard) = un nouveau fichier et sa fiche.
+  - elite_pilots.json ne change pas.
+
+1.38.2 (19/12) - L'Artillerie tient vraiment sa distance
+  - Constat : logs du 15 au 18/12, distance médiane à l'ennemi le plus proche 930 u en
+    Artillerie contre 815 u en Standard. Les règles d'approche (STRIKE, UNDER/OVER,
+    ISOLATED) ramenaient l'Artillerie au contact comme un Standard.
+  - Artillerie : plus de STRIKE, d'UNDER/OVER ni d'approche ISOLATED (ligne STRIKEWHY :
+    « profile »).
+  - Nouvelle poussée RANGE (Artillerie, hors repli) : plus près de l'ennemi le plus proche
+    que sa distance (0,8 x portée x prudence, max 2500), elle recule ; pleine force (4)
+    300 u en dedans. Plus loin, ENGAGE et l'IA du jeu la ramènent. Visible dans « top ».
+  - Standard ne change pas ; les esquives restent les mêmes pour les deux.

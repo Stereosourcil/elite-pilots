@@ -14,7 +14,7 @@ use std::sync::Mutex;
 
 use patchy::{PatchSession, ReturnType, Trampoline};
 
-use crate::{profile_of, set_profile, PROFILE_ARTILLERY, PROFILE_STANDARD};
+use crate::{next_profile, profile_name, profile_of, set_profile, sheet, ALL};
 
 // ---- Native addresses (Steam 1.163) ----
 const GUI_ROOT: usize = 0x1_47fc_6f88;
@@ -111,12 +111,9 @@ static PAINTED: [AtomicU64; 8] = [const { AtomicU64::new(0) }; 8];
 static LAST_CLICK_MS: [AtomicU64; 8] = [const { AtomicU64::new(0) }; 8];
 
 struct Settings {
-    sprite_standard: Vec<u8>,
-    sprite_artillery: Vec<u8>,
-    /// v1.28.4: picture file for the Artillerie button (relative to the game folder), loaded over the named sprite.
-    file_artillery: Option<Vec<u8>>,
-    /// v1.36.0: same for the Standard button.
-    file_standard: Option<Vec<u8>>,
+    /// The button picture of each profile, by profile id (`crate::ALL` order): the game sprite, and optionally a
+    /// picture file (relative to the game folder, v1.28.4 Artillerie, v1.36.0 Standard) loaded over it.
+    pictures: Vec<(Vec<u8>, Option<Vec<u8>>)>,
     offset: (f32, f32),
 }
 
@@ -124,12 +121,12 @@ struct Settings {
 struct Picture {
     name: Vec<u8>,
     file: Option<Vec<u8>>,
-    /// Index in FILE_BROKEN of this file (0 Artillerie, 1 Standard).
+    /// Index in FILE_BROKEN of this file (the profile id).
     slot: usize,
 }
 
-/// Set when a picture file failed to load once: the named sprite is used from then on (0 Artillerie, 1 Standard).
-static FILE_BROKEN: [AtomicBool; 2] = [const { AtomicBool::new(false) }; 2];
+/// Set when a picture file failed to load once: the named sprite is used from then on (by profile id).
+static FILE_BROKEN: [AtomicBool; ALL.len()] = [const { AtomicBool::new(false) }; ALL.len()];
 static SETTINGS: Mutex<Option<Settings>> = Mutex::new(None);
 
 /// NUL-terminated printable ASCII for the native sprite setter.
@@ -153,22 +150,16 @@ fn picture_file(file: &str, button: &str, sprite: &str) -> Option<Vec<u8>> {
     }
 }
 
-pub fn configure(
-    sprite_standard: &str,
-    sprite_artillery: &str,
-    file_standard: &str,
-    file_artillery: &str,
-    offset_x: f32,
-    offset_y: f32,
-) {
-    let file_artillery = picture_file(file_artillery, "Artillerie", sprite_artillery);
-    let file_standard = picture_file(file_standard, "Standard", sprite_standard);
+/// `pictures`: (sprite, picture file) of each profile, by profile id.
+pub fn configure(pictures: &[(&str, &str)], offset_x: f32, offset_y: f32) {
+    let pictures = pictures
+        .iter()
+        .enumerate()
+        .map(|(id, &(sprite, file))| (sprite_name(sprite), picture_file(file, sheet(id as u32).button, sprite)))
+        .collect();
     if let Ok(mut settings) = SETTINGS.lock() {
         *settings = Some(Settings {
-            sprite_standard: sprite_name(sprite_standard),
-            sprite_artillery: sprite_name(sprite_artillery),
-            file_artillery,
-            file_standard,
+            pictures,
             offset: (
                 if offset_x.is_finite() { offset_x } else { 0.0 },
                 if offset_y.is_finite() { offset_y } else { 0.0 },
@@ -178,19 +169,14 @@ pub fn configure(
 }
 
 fn sprite_for(profile: u32) -> Picture {
+    let slot = profile as usize;
     if let Ok(guard) = SETTINGS.lock() {
-        if let Some(settings) = &*guard {
-            return if profile == PROFILE_ARTILLERY {
-                let file = settings.file_artillery.clone().filter(|_| !FILE_BROKEN[0].load(Ordering::Relaxed));
-                Picture { name: settings.sprite_artillery.clone(), file, slot: 0 }
-            } else {
-                let file = settings.file_standard.clone().filter(|_| !FILE_BROKEN[1].load(Ordering::Relaxed));
-                Picture { name: settings.sprite_standard.clone(), file, slot: 1 }
-            };
+        if let Some((name, file)) = guard.as_ref().and_then(|settings| settings.pictures.get(slot)) {
+            let file = file.clone().filter(|_| !FILE_BROKEN.get(slot).is_some_and(|b| b.load(Ordering::Relaxed)));
+            return Picture { name: name.clone(), file, slot };
         }
     }
-    let name = if profile == PROFILE_ARTILLERY { b"order_bombing_on\0".to_vec() } else { b"order_unset\0".to_vec() };
-    Picture { name, file: None, slot: 0 }
+    Picture { name: sheet(profile).fallback_sprite.to_vec(), file: None, slot }
 }
 
 fn offset() -> (f32, f32) {
@@ -446,7 +432,7 @@ unsafe fn paint(gui: usize, picture: &Picture) -> bool {
     let set_name: SetSpriteNameFn = std::mem::transmute(SET_SPRITE_NAME);
     set_name(sprite as *mut u8, file.as_ptr(), 1);
     load_gui(gui);
-    if read::<usize>(sprite + SPRITE_MEDIA) == 0 && !FILE_BROKEN[picture.slot].swap(true, Ordering::Relaxed) {
+    if read::<usize>(sprite + SPRITE_MEDIA) == 0 && !FILE_BROKEN.get(picture.slot).is_some_and(|b| b.swap(true, Ordering::Relaxed)) {
         let shown = String::from_utf8_lossy(&file[..file.len() - 1]).into_owned();
         log::warn!("hf_elite_pilots: button picture {shown} did not load, the named sprite is used instead");
         return paint(gui, &Picture { name: picture.name.clone(), file: None, slot: picture.slot });
@@ -503,7 +489,7 @@ unsafe fn move_gui(gui: usize, pos: [f32; 2], size: f32) {
 }
 
 fn painted_key(ship: usize, profile: u32) -> u64 {
-    (ship as u64).wrapping_mul(4).wrapping_add(profile as u64 + 1)
+    (ship as u64).wrapping_mul(64).wrapping_add(profile as u64 + 1)
 }
 
 /// Paints the button of `slot` for `ship` when what it shows is out of date.
@@ -611,14 +597,14 @@ unsafe fn click(gui: usize, button: usize) -> bool {
     if ship == 0 {
         return true;
     }
-    let next = if profile_of(ship) == PROFILE_ARTILLERY { PROFILE_STANDARD } else { PROFILE_ARTILLERY };
+    let next = next_profile(profile_of(ship));
     set_profile(ship, next);
     if paint(gui, &sprite_for(next)) {
         PAINTED[slot - 2].store(painted_key(ship, next), Ordering::Relaxed);
     } else {
         PAINTED[slot - 2].store(0, Ordering::Relaxed);
     }
-    log::info!("hf_elite_pilots: card {slot} ship {ship:#x} -> {}", crate::profile_name(next));
+    log::info!("hf_elite_pilots: card {slot} ship {ship:#x} -> {}", profile_name(next));
     true
 }
 
