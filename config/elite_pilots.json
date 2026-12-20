@@ -64,7 +64,7 @@
   "dodge_boost_seconds": 1.0,
   "dodge_boost_cooldown": 1.0,
   "dodge_boost_min_twr": 2.0,
-  "ai_reload_stock": false,
+  "ai_reload_stock": true,
   "ally_damage_taken": 1.0,
   "ally_damage_dealt": 1.0,
   "ally_mirror_engines": false,

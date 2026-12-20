@@ -2064,7 +2064,7 @@ behavior.json :
                           d'urgence (missiles, obus) partent toujours vers le
                           haut près du sol, vers le bas près du plafond et vers
                           l'intérieur près d'un bord.
-  ai_reload_stock         true/false (défaut false depuis 1.38.4) : true = la
+  ai_reload_stock         true/false (défaut true depuis 1.38.17) : true = la
                           modification de recharge de hf_ai (reload_rate_ally /
                           reload_rate_ai de hf_ai.json) est annulée : tous les
                           vaisseaux pilotés par l'IA, alliés comme ennemis, rechargent
