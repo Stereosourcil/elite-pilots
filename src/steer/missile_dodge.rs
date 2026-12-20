@@ -60,8 +60,11 @@ pub(crate) const MBEAM_SALVO_GAP: f64 = 0.5;
 /// taken when the turnaround can end before the missile, 2 x |slide| / MBEAM_TURN_DECEL + MBEAM_TURN_MARGIN seconds
 /// (stop, then the same speed the other way; that ship braked ~117 u/s per second); else the slide is kept, unless an
 /// edge blocks it (why "too late to turn").
-pub(crate) const MBEAM_TURN_DECEL: f32 = 110.0;
-pub(crate) const MBEAM_TURN_MARGIN: f32 = 0.5;
+/// v1.38.11 (Stereosourcil, 20/12 12:31 log combat 5 +15 s: "il aurait du poursuivre sur sa glissade. Faire demi tour
+/// [...] est très risqué"; A1 sliding 85 u/s across, missile at 2.98 s, turned "behind its aim", braked ~85 u/s per
+/// second, 100 -> 40 u/s, hit 100 -> 56 %): 80 u/s per second and 1 s of margin (were 110 and 0.5).
+pub(crate) const MBEAM_TURN_DECEL: f32 = 80.0;
+pub(crate) const MBEAM_TURN_MARGIN: f32 = 1.0;
 /// v1.34.0, MBEAM hold (Stereosourcil, 18:37 log, A2 hit by a salvo's 2nd missile at 49.86 s: the beam turned 45 deg
 /// in its last second following the missile's line of sight and A2 fell from 152 to 50 u/s): a ship already crossing
 /// the missile's line at this speed (u/s) toward the beam side keeps flying straight along its velocity at full power.
@@ -117,10 +120,17 @@ pub(crate) const OWN_MISSILE_DEG: f32 = 60.0;
 /// Waypoint the game stores after every steering stage, hf_ai's included (read only, for the log; v0.59).
 /// Stray missiles (v0.58): an enemy missile locked on another ship counts when its straight path passes within
 /// half the ship's size plus STRAY_MARGIN in the next STRAY_HORIZON seconds.
+/// v1.38.10 (Stereosourcil, 20/12: "arrêter que les alliés cherchent à esquiver de justesse les projectiles, ajouter une
+/// plus grande marge"): the whole radius (as the shells since v0.65) plus 200 u (was half the radius plus 150).
 pub(crate) const STRAY_HORIZON: f32 = 2.0;
-pub(crate) const STRAY_MARGIN: f32 = 150.0;
+pub(crate) const STRAY_MARGIN: f32 = 200.0;
 /// v1.35.2: a missile not locked on the ship: under this offset (u) from its path the side follows the slide.
 pub(crate) const STRAY_SIDE_MIN: f32 = 10.0;
+/// v1.38.9 (Stereosourcil, 20/12 12:17 log: "A2 n'aurait pas du se prendre le missile il était même pas verouillé sur
+/// lui"; A2 0x85da3950 39 u on one side of a missile locked on the player, sliding across at 144 u/s, 69 u on the other
+/// side at impact: held to its own side, it braked to 17 u/s and was hit on the path). When the ship will be at least
+/// this far (u) on the other side at impact, its slide included, it goes on to that side instead of braking back.
+pub(crate) const STRAY_CARRY_MIN: f32 = 30.0;
 /// v1.35.3: a friendly missile is dodged like a stray, except the ship's own launch of the last this many seconds while
 /// it is within ALLIED_MISSILE_OWN_DISTANCE u.
 pub(crate) const ALLIED_MISSILE_OWN_SECONDS: f64 = 0.5;
@@ -229,6 +239,31 @@ pub(crate) const SALVO_BOOST_MAX_START: f32 = 300.0;
 pub(crate) const SALVO_FLARES: u32 = 3;
 /// Per ship: (until, course x, y, last tick).
 pub(crate) static SALVOS: Mutex<Option<HashMap<usize, (f64, f32, f32, f64)>>> = Mutex::new(None);
+/// v1.38.12 (MJINK, Stereosourcil, 20/12 log 12:51 combat 5: A1 slid at 169 u/s into the path of a missile locked on it,
+/// 147 u from its line 1.16 s out, and was hit: "il aurait juste fallu qu'il fasse un net petit coup vers le haut"):
+/// from MJINK_SECONDS_MAX down to MJINK_SECONDS_MIN before a locked missile arrives, a ship whose motion would leave it
+/// within radius + MJINK_MARGIN of the line (passing in front of it) jinks sharply away, square across the line on the
+/// side it is on, at full power with a boost, held until the missile has passed.
+pub(crate) const MJINK_SECONDS_MAX: f32 = 1.5;
+pub(crate) const MJINK_SECONDS_MIN: f32 = 0.6;
+pub(crate) const MJINK_MARGIN: f32 = 150.0;
+/// The jink is held this long after the missile's expected arrival.
+pub(crate) const MJINK_HOLD_AFTER: f64 = 0.3;
+/// v1.38.13 (Stereosourcil, 13:15 log: "Coup net un peu plus long vu que 2 missiles se suivent"): MJINK also runs during
+/// a SALVO; the locked missiles arriving within MJINK_GROUP_GAP of the first are covered by the same jink, held until
+/// the last has passed (+ MJINK_HOLD_AFTER), at most MJINK_HOLD_MAX.
+pub(crate) const MJINK_GROUP_GAP: f32 = 1.0;
+/// v1.38.15 (13:43 log, 18 MJINKs: approaching the line under 100 u/s, 1 hit in 9; faster, the jink reversed the slide
+/// into a near stop in front of the missile, 150 -> 5 u/s at t 192.4, hit at t 220.6 and 500.8; the player jinks only
+/// from a slow approach and finishes a fast crossing accelerating): only from an approach under MJINK_MAX_APPROACH,
+/// and never when the slide already ends more than radius + MJINK_CLEAR past the line.
+/// v1.38.16 (14:18 test log, 47 MJINKs: from -80 to -100 u/s the ship still nearly stopped at impact, 143 -> 31,
+/// 87 -> 1, 114 -> 4 u/s, hit each time; the player reverses from -13 to -50 u/s): limit lowered from 100 to 60.
+pub(crate) const MJINK_MAX_APPROACH: f32 = 60.0;
+pub(crate) const MJINK_CLEAR: f32 = 100.0;
+pub(crate) const MJINK_HOLD_MAX: f64 = 2.5;
+/// Per ship: (until, course x, y, missile body).
+pub(crate) static MJINKS: Mutex<Option<HashMap<usize, (f64, f32, f32, usize)>>> = Mutex::new(None);
 /// v1.5 (MKEEP / MBEND), one missile, from 309 ally missiles: 1.5 s before it arrived, a ship already crossing its path
 /// that kept its heading was hit 1.7 % of the time, 10.5 % when the dodge turned it; moving along the path or toward
 /// it: 8.5 % keeping within 45 degrees, 14.5 % turning more. From MKEEP_SECONDS, at MKEEP_MIN_SPEED or more: crossing
@@ -328,7 +363,7 @@ pub(super) unsafe fn rule_missile_sidestep(ctx: &mut Steer) {
                         continue;
                     }
                     let miss = (dx - vx * t).hypot(dy - vy * t);
-                    if !(miss < radius * 0.5 + STRAY_MARGIN) {
+                    if !(miss < radius + STRAY_MARGIN) {
                         continue;
                     }
                     if memory == Some(creature) {
@@ -384,9 +419,11 @@ pub(super) unsafe fn rule_missile_sidestep(ctx: &mut Steer) {
                     let ahead = time_to_hit.clamp(0.0, MISSILE_SIDE_LOOKAHEAD_MAX);
                     let pred = if m_vx.is_finite() && m_vy.is_finite() { ux * (dy + m_vy * ahead) - uy * (dx + m_vx * ahead) } else { now_off };
                     let slide = if m_vx.is_finite() && m_vy.is_finite() { ux * m_vy - uy * m_vx } else { 0.0 };
-                    let clear = radius * 0.5 + STRAY_MARGIN;
+                    let clear = radius + STRAY_MARGIN;
                     let (sign, why) = if pred.signum() != now_off.signum() && pred.abs() >= clear {
                         (pred.signum(), "crossed clear")
+                    } else if pred.signum() != now_off.signum() && pred.abs() >= STRAY_CARRY_MIN {
+                        (pred.signum(), "carried across")
                     } else if now_off.abs() >= STRAY_SIDE_MIN {
                         (now_off.signum(), "own side")
                     } else if slide.abs() >= 1.0 {
@@ -1574,7 +1611,22 @@ pub(super) unsafe fn rule_salvo(ctx: &mut Steer) {
                 let (px1, py1) = (-hy, hx);
                 let offset = (sx - cx_) * px1 + (sy - cy_) * py1;
                 let slide = if vel_x.is_finite() && vel_y.is_finite() { vel_x * px1 + vel_y * py1 } else { 0.0 };
-                let mut side = if offset.abs() >= SALVO_OFFSET_MIN { offset.signum() } else if slide >= 0.0 { 1.0 } else { -1.0 };
+                // v1.38.11 (Stereosourcil, 20/12 12:31 log combat 1 +31 s: "Il aurait du continuer sur ce cap. C'est trop tard
+                // pour changer d'avis!"; A2 76 u on one side, sliding across at 74 u/s, first missile in 1.85 s, sent back
+                // to its own side, 202 -> 130 u/s and hit): where the slide puts it when the first missile arrives, as
+                // STRAY_CARRY_MIN, decides first.
+                let first_t = lead.map_or(0.0, |l| l.0.max(0.0));
+                let carried = offset + slide * first_t;
+                let carry = offset.abs() >= SALVO_OFFSET_MIN && carried.signum() != offset.signum() && carried.abs() >= STRAY_CARRY_MIN;
+                let mut side = if carry {
+                    carried.signum()
+                } else if offset.abs() >= SALVO_OFFSET_MIN {
+                    offset.signum()
+                } else if slide >= 0.0 {
+                    1.0
+                } else {
+                    -1.0
+                };
                 let foe_way = |x: f32, y: f32| {
                     enemy_pos.iter().any(|&(ex, ey)| {
                         let (tx, ty) = (ex - sx, ey - sy);
@@ -1583,7 +1635,7 @@ pub(super) unsafe fn rule_salvo(ctx: &mut Steer) {
                     })
                 };
                 let bad = |sd: f32| anti_bad(px1 * sd, py1 * sd) || foe_way(px1 * sd, py1 * sd);
-                let mut why = if offset.abs() >= SALVO_OFFSET_MIN { "own side" } else { "slide" };
+                let mut why = if carry { "carried across" } else if offset.abs() >= SALVO_OFFSET_MIN { "own side" } else { "slide" };
                 if bad(side) && !bad(-side) {
                     side = -side;
                     why = "blocked";
@@ -1647,6 +1699,96 @@ pub(super) unsafe fn rule_salvo(ctx: &mut Steer) {
     ctx.ny = ny;
     ctx.nx = nx;
     ctx.salvo = salvo;
+}
+
+pub(super) unsafe fn rule_missile_jink(ctx: &mut Steer) {
+    let creature = ctx.creature;
+    let (sx, sy) = (ctx.sx, ctx.sy);
+    let (pf_vx, pf_vy) = (ctx.pf_vx, ctx.pf_vy);
+    let ly = ctx.ly;
+    let radius = ctx.radius;
+    let mut ctrace = std::mem::take(&mut ctx.ctrace);
+    let mut nx = ctx.nx;
+    let mut ny = ctx.ny;
+    // 44b. v1.38.12, MJINK (see MJINK_SECONDS_MAX): a sharp jink away from the line of a locked missile about to arrive.
+    let bad = |x: f32, y: f32| {
+        (x > 0.3 && sx > ARENA_X - DODGE_WALL_MIN)
+            || (x < -0.3 && sx < -ARENA_X + DODGE_WALL_MIN)
+            || (y > 0.3 && down_blocked(sy, pf_vy))
+            || (y < -0.3 && ly < DODGE_HIGH_Y)
+    };
+    let now = read::<f64>(CLOCK);
+    let n = nx.hypot(ny);
+    let n = if n.is_finite() && n > 1.0e-3 { n } else { 1.0 };
+    let mut held = None;
+    if let Ok(mut g) = MJINKS.try_lock() {
+        let m = g.get_or_insert_with(HashMap::new);
+        if m.len() > 64 {
+            m.retain(|_, e| now < e.0 + 5.0);
+        }
+        match m.get(&creature).copied() {
+            Some(e) if now < e.0 && e.0 - now < 5.0 => held = Some(e),
+            Some(_) => {
+                m.remove(&creature);
+            }
+            None => {}
+        }
+    }
+    let mut fresh = None;
+    if held.is_none() && ctx.dodges && !ctx.leaving && pf_vx.is_finite() && pf_vy.is_finite() {
+        if let Some((body, mx_, my_, mvx_, mvy_, mt)) = ctx.msoon {
+            let ms = mvx_.hypot(mvy_);
+            if mt.is_finite() && (MJINK_SECONDS_MIN..=MJINK_SECONDS_MAX).contains(&mt) && ms > 50.0 {
+                let (ux, uy) = (mvx_ / ms, mvy_ / ms);
+                let off = ux * (sy - my_) - uy * (sx - mx_);
+                let side = if off >= 0.0 { 1.0 } else { -1.0 };
+                let (qx, qy) = (-uy * side, ux * side); // square across the line, away from it
+                let across = pf_vx * qx + pf_vy * qy;
+                let at_impact = off.abs() + across * mt;
+                // passing in front: neither clear on its side nor clear across
+                if across < 0.0
+                    && across > -MJINK_MAX_APPROACH
+                    && at_impact < radius + MJINK_MARGIN
+                    && at_impact > -(radius + MJINK_CLEAR)
+                    && !bad(qx, qy)
+                {
+                    let last = ctx.chasing.iter().map(|c| c.0).filter(|&t| t.is_finite() && t >= mt && t - mt < MJINK_GROUP_GAP).fold(mt, f32::max);
+                    let count = ctx.chasing.iter().filter(|c| c.0.is_finite() && c.0 >= mt - 0.05 && c.0 - mt < MJINK_GROUP_GAP).count().max(1);
+                    let until = now + (last as f64 + MJINK_HOLD_AFTER).min(MJINK_HOLD_MAX);
+                    fresh = Some((until, qx, qy, body, off.abs(), across, at_impact, mt, count));
+                }
+            }
+        }
+    }
+    let mut jink = false;
+    if let Some((until, qx, qy, body, off, across, at_impact, mt, count)) = fresh {
+        if let Ok(mut g) = MJINKS.try_lock() {
+            g.get_or_insert_with(HashMap::new).insert(creature, (until, qx, qy, body));
+        }
+        let boosted = boost::tap_from(creature, now, until - now, SALVO_BOOST_MAX_START);
+        if boosted {
+            boost::allow_overdrive(creature, now, until - now, SALVO_BOOST_MAX_START + 20.0);
+        }
+        if DEBUG_LOG.load(Ordering::Relaxed) {
+            log::info!(
+                "hf_elite_pilots: MJINK {creature:#x} t {now:.2} | missile in {mt:.2} s, {count} missile(s), held {:.2} s | offset {off:.0} u, across {across:+.0} u/s, at impact {at_impact:+.0} u | course {qx:+.2} {qy:+.2} | boost {}",
+                until - now,
+                if boosted { "yes" } else { "no" }
+            );
+        }
+        held = Some((until, qx, qy, body));
+    }
+    if let Some((until, qx, qy, _)) = held {
+        nx = qx * n;
+        ny = qy * n;
+        boost::full_power(creature, now, (until - now).clamp(0.05, MJINK_HOLD_MAX));
+        jink = true;
+    }
+    ctrace.push(("mjink", nx, ny));
+    ctx.ctrace = ctrace;
+    ctx.nx = nx;
+    ctx.ny = ny;
+    ctx.mjink = jink;
 }
 
 pub(super) unsafe fn rule_missile_guard(ctx: &mut Steer) {

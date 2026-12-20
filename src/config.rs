@@ -134,6 +134,9 @@ pub(crate) struct Config {
     pub(crate) missile_beam: bool,
     /// v1.22.0 (target.rs): true = each allied AI ship targets the nearest enemy (not a prize ship).
     pub(crate) target_nearest: bool,
+    /// v1.38.8 (Stereosourcil, 19/12): true = the nearest-target rule skips enemies armed only with the smallest guns
+    /// while any other enemy is left (target.rs). Default true.
+    pub(crate) ally_ignore_light: bool,
     pub(crate) over_top_armor_max: f32,
     pub(crate) heavy_calibre_key: i32,
     /// v1.16.0: allies' 180 mm guns (heavy_calibre_key) fire only at targets with >= big_gun_min_share of the
@@ -327,6 +330,7 @@ impl Default for Config {
             test_draw_every: 1,
             missile_beam: true,
             target_nearest: true,
+            ally_ignore_light: true,
             over_top_armor_max: 0.25,
             heavy_calibre_key: 25,
             big_guns_big_targets: true,
@@ -336,7 +340,7 @@ impl Default for Config {
             override_hf_ai_tactics: true,
             shell_dodge_weight: 4.0,
             shell_dodge_horizon: 2.5,
-            shell_dodge_margin: 80.0,
+            shell_dodge_margin: 150.0,
             shell_pressure: 0.5,
             below_target_weight: 3.0,
             retreat_regroup_weight: 4.0,

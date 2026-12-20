@@ -45,7 +45,8 @@ const MAX_HOLD: f64 = 4.0;
 const TREND_MIN: f32 = 20.0;
 /// Half-width of a volley's cone per unit of distance (about 0.9 degree), until it is measured per gun.
 const CONE: f32 = 0.015;
-const MARGIN: f32 = 10.0;
+/// v1.38.10 (Stereosourcil, 20/12: "une plus grande marge"): 80 u past the ship and the cone (was 10).
+const MARGIN: f32 = 80.0;
 /// v1.2, close range: a shot flying less than this (s) also pushes CLOSE_AWAY of the course away from the gun, along
 /// its line (v1.1 log: 53 % of the shells hit under 0.4 s of flight, 43 % at 0.4-0.6 s, 17 % at 0.6-0.9 s, 11 %
 /// beyond; full thrust alone gives about 30 u at 0.35 s).
@@ -217,6 +218,7 @@ fn held_why(why: &str) -> &'static str {
         "room" => "held room",
         "wall" => "held wall",
         "missile" => "held missile",
+        "missile slide" => "held missile slide",
         "clear" => "held clear",
         "volley" => "held volley",
         "recross" => "held recross",
@@ -495,7 +497,14 @@ pub fn plan(
             // v1.8.0: against the slide; blocked, along it (faster). v1.14.1: blocked but able to slide along the wall,
             // still against the slide (the "wall" step below)
             let r = -cross.signum();
-            if bad(nx * r, ny * r) && wall_slide(nx * r, ny * r, bad).is_none() && !bad(nx * cross.signum(), ny * cross.signum()) {
+            // v1.38.11 (Stereosourcil, 20/12 12:31 log combat 5 +15 s: "un missile est déjà à l'approche, il aurait du
+            // poursuivre sur sa glissade. Faire demi tour pour esquiver une autre salve d'obus est très risqué. En plus
+            // c'était du 57mm"): a missile locked on the ship within MISSILE_SIDE_SECONDS (`missile`), the slide is
+            // carried on, faster, rather than reversed (a shell is cheaper than the missile)
+            if missile.is_some() && !bad(nx * cross.signum(), ny * cross.signum()) {
+                accel = true;
+                (cross.signum(), "missile slide")
+            } else if bad(nx * r, ny * r) && wall_slide(nx * r, ny * r, bad).is_none() && !bad(nx * cross.signum(), ny * cross.signum()) {
                 accel = true;
                 (cross.signum(), "accelerate")
             } else {

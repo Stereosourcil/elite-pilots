@@ -751,6 +751,7 @@ pub(super) struct Steer {
     pub(super) mbeam: bool,
     // rule_salvo
     pub(super) salvo: bool,
+    pub(super) mjink: bool,
     // rule_missile_guard
     pub(super) mguard: bool,
     // rule_close_gun_guard
@@ -827,6 +828,7 @@ pub(crate) unsafe fn artillery_steer(creature: usize) {
     rule_shell_tap(ctx);
     rule_mbeam(ctx);
     rule_salvo(ctx);
+    rule_missile_jink(ctx);
     rule_missile_guard(ctx);
     rule_close_gun_guard(ctx);
     rule_own_missile_guard(ctx);

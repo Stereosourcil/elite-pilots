@@ -64,6 +64,11 @@ pub(crate) const SPRINT_ROOM_MIN_SPEED: f32 = 100.0;
 /// under way (~32 degrees); v1.4 used BEAM_FOES_COS (72 degrees).
 pub(crate) const SPRINT_FOES_START_COS: f32 = 0.75;
 pub(crate) const SPRINT_FOES_CUT_COS: f32 = 0.85;
+/// v1.38.14 (Stereosourcil, 20/12: the 12:51 log's A1 crossed a locked missile's line at 170 u/s on 0.08 thrust, its
+/// sprint cut "foes" six times, and was hit; the player crosses accelerating, at full thrust and no boost): a missile
+/// sprint whose course crosses the soonest locked missile's line (leaning at least CROSS_SPRINT_COS toward it) is no
+/// longer cut for pointing at the enemy group, only with an enemy close ahead. No boost is added (kept for dodges).
+pub(crate) const CROSS_SPRINT_COS: f32 = 0.5;
 /// v1.16.3 (Stereosourcil, 01:08 log combat 4: A2 fell from 164 to 87 u/s turning 5 times in 1.3 s just as 22 shells and 3
 /// missiles came, then hit engines locked it at 30-80 u/s for 9 s under 3 guns: "il doit pas attendre d'être touché
 /// avant de prendre de la vitesse"): a sprint as soon as a missile is locked within THREAT_SPRINT_MISSILE_SECONDS or
@@ -747,6 +752,22 @@ pub(super) unsafe fn rule_sprint(ctx: &mut Steer) {
                 }
             }
             let n = nx.hypot(ny);
+            // v1.38.14: the course crosses the soonest locked missile's line (see CROSS_SPRINT_COS)
+            let crossing = why == Some("missile")
+                && n.is_finite()
+                && n > 1.0e-3
+                && ctx.msoon.is_some_and(|(_, mx_, my_, mvx_, mvy_, _)| {
+                    let ms = mvx_.hypot(mvy_);
+                    if !(ms > 50.0) {
+                        return false;
+                    }
+                    let (ux, uy) = (mvx_ / ms, mvy_ / ms);
+                    let off = ux * (sy - my_) - uy * (sx - mx_);
+                    let side = if off >= 0.0 { 1.0 } else { -1.0 };
+                    let (qx, qy) = (-uy * side, ux * side); // away from the line
+                    (nx * qx + ny * qy) / n <= -CROSS_SPRINT_COS
+                });
+            let mut kept_foes = false;
             // v1.4.1: only a course pointing at the enemy group stops it (within ~37 degrees; the v1.4 log's
             // anticipation toward them within 72 degrees was hit 17 % of the time, 39 % otherwise), with a margin so it
             // does not flicker (nearly every v1.4 sprint was cut, after 0.8 s in the median)
@@ -767,10 +788,11 @@ pub(super) unsafe fn rule_sprint(ctx: &mut Steer) {
                     let e = ex.hypot(ey);
                     e.is_finite() && e > 1.0 && e < SPRINT_FOE_AHEAD_DISTANCE && (dx * ex + dy * ey) / e > SPRINT_FOE_AHEAD_COS
                 });
+                kept_foes = toward_foes && crossing && !foe_ahead;
                 let room = (if speed_s.is_finite() { speed_s.max(SPRINT_ROOM_MIN_SPEED) } else { SPRINT_ROOM_MIN_SPEED }) * SPRINT_ROOM_SECONDS + 150.0;
                 // v1.27.6: 1.27.5 also let missile sprints run toward the group (cut only with an enemy ahead): no
                 // gain in 40 battles (missiles hit allies 12 %, 11-15 % before; shells 18 %): reverted
-                if toward_foes && why != Some("strike") && (why != Some("shot") || foe_ahead) {
+                if toward_foes && why != Some("strike") && ((why != Some("shot") && !crossing) || foe_ahead) {
                     Some("foes")
                 // v1.22.1 (21:41 log, A 0x44337060 t 288.7: a missile sprint at 252 u/s climbing past y -1500 was cut
                 // "room" by CEILING_Y -1650, the governor braked to 170 u/s and the missile hit, 100 -> 63 %): the room
@@ -798,7 +820,11 @@ pub(super) unsafe fn rule_sprint(ctx: &mut Steer) {
                 sprint::block(creature, now_s, c);
                 why_not = c;
             } else if let Some(w) = why {
+                let was_sprinting = sprint::active(creature, now_s);
                 sprint::ask(creature, now_s, w, speed_s, temp_s);
+                if kept_foes && !was_sprinting && DEBUG_LOG.load(Ordering::Relaxed) {
+                    log::info!("hf_elite_pilots: XSPRINT {creature:#x} t {now_s:.2} | crossing a missile's line toward the enemy group: sprint kept (no boost) | speed {speed_s:.0}");
+                }
                 why_not = if w == "missile" { "asked" } else { w };
             }
         } else {

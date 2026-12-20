@@ -372,7 +372,7 @@ unsafe extern "C" fn init() -> bool {
     STANDARD_MIN_STANDOFF.store(min_standoff.to_bits(), Ordering::Relaxed);
     log::info!("hf_elite_pilots: STANDOFF Standard allies' minimum stand-off {min_standoff:.0} (0 = stock)");
     MISSILE_BEAM.store(config.missile_beam, Ordering::Relaxed);
-    target::configure(config.target_nearest);
+    target::configure(config.target_nearest, config.ally_ignore_light);
     OVER_TOP_ARMOR_MAX.store(config.over_top_armor_max.to_bits(), Ordering::Relaxed);
     foes::configure(config.heavy_calibre_key);
     let big_share = clamp(config.big_gun_min_share, 0.0, 1.0, 0.7);
@@ -393,7 +393,7 @@ unsafe extern "C" fn init() -> bool {
     log::info!("hf_elite_pilots: missile dodge {}", if config.missile_beam { "MBEAM (square across the missile from 3 s out)" } else { "older rules (missile_beam false)" });
     store(&SHELL_WEIGHT, clamp(config.shell_dodge_weight, 0.0, 20.0, 4.0));
     store(&SHELL_HORIZON, clamp(config.shell_dodge_horizon, 0.0, 5.0, 2.5));
-    store(&SHELL_MARGIN, clamp(config.shell_dodge_margin, 0.0, 1000.0, 80.0));
+    store(&SHELL_MARGIN, clamp(config.shell_dodge_margin, 0.0, 1000.0, 150.0));
     store(&SHELL_PRESSURE, clamp(config.shell_pressure, 0.0, 10.0, 0.5));
     store(&FLANK_WEIGHT, clamp(config.flank_weight, 0.0, 10.0, 4.0));
     store(&FLANK_RANGE, clamp(config.flank_range, 0.0, 6000.0, 2500.0));

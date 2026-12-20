@@ -26,6 +26,9 @@ const OFF_POS_Y: usize = 0x1844;
 const TARGET_MARGIN: f32 = 100.0;
 
 static ENABLED: AtomicBool = AtomicBool::new(true);
+/// v1.38.8 (Stereosourcil, 19/12: "l'allié devrait ignorer les cibles ne possédant que le calibre 37mm"): enemies whose
+/// guns are all of the smallest calibre (foes.rs light_only) are skipped while any other enemy is left.
+static IGNORE_LIGHT: AtomicBool = AtomicBool::new(true);
 static READY: AtomicBool = AtomicBool::new(false);
 /// Per ship: the last target this module set (to log each change once).
 static LAST: Mutex<Option<HashMap<usize, usize>>> = Mutex::new(None);
@@ -38,8 +41,9 @@ fn plausible(p: usize) -> bool {
     p >= 0x10000 && p < 0x7fff_ffff_0000 && p % 8 == 0
 }
 
-pub fn configure(enabled: bool) {
+pub fn configure(enabled: bool, ignore_light: bool) {
     ENABLED.store(enabled, Ordering::Relaxed);
+    IGNORE_LIGHT.store(ignore_light, Ordering::Relaxed);
 }
 
 /// Checks SetLink's first bytes once at start-up (another game version or a patch there: off).
@@ -66,10 +70,15 @@ pub unsafe fn nearest(ship: usize, sx: f32, sy: f32, enemies: &[usize], now: f64
         let d = (x - sx).hypot(y - sy);
         if d.is_finite() { d } else { f32::INFINITY }
     };
-    let best = enemies
+    let live: Vec<usize> = enemies.iter().copied().filter(|&e| plausible(e) && read::<u8>(e + OFF_PRIZE) == 0).collect();
+    let ignore = IGNORE_LIGHT.load(Ordering::Relaxed);
+    let light: Vec<usize> = if ignore { live.iter().copied().filter(|&e| crate::foes::info(e, now).light_only).collect() } else { Vec::new() };
+    // only light ships left: they are targets again (the battle has to end)
+    let skip = |e: usize| light.len() < live.len() && light.contains(&e);
+    let best = live
         .iter()
         .copied()
-        .filter(|&e| plausible(e) && read::<u8>(e + OFF_PRIZE) == 0)
+        .filter(|&e| !skip(e))
         .map(|e| (dist(e), e))
         .filter(|p| p.0.is_finite())
         .min_by(|a, b| a.0.partial_cmp(&b.0).unwrap_or(std::cmp::Ordering::Equal))?;
@@ -85,7 +94,8 @@ pub unsafe fn nearest(ship: usize, sx: f32, sy: f32, enemies: &[usize], now: f64
     if current == best.1 {
         return None;
     }
-    let current_d = if enemies.contains(&current) && read::<u8>(current + OFF_PRIZE) == 0 { dist(current) } else { f32::INFINITY };
+    let current_d =
+        if enemies.contains(&current) && read::<u8>(current + OFF_PRIZE) == 0 && !skip(current) { dist(current) } else { f32::INFINITY };
     if current_d <= best.0 + TARGET_MARGIN {
         return None;
     }
@@ -99,10 +109,15 @@ pub unsafe fn nearest(ship: usize, sx: f32, sy: f32, enemies: &[usize], now: f64
     let changed = m.insert(ship, best.1) != Some(best.1) || current != 0;
     changed.then(|| {
         format!(
-            "TARGET {ship:#x} t {now:.2}: nearest enemy {:#x} at {:.0} u (was {current:#x}{})",
+            "TARGET {ship:#x} t {now:.2}: nearest enemy {:#x} at {:.0} u (was {current:#x}{}){}",
             best.1,
             best.0,
-            if current_d.is_finite() { format!(" at {current_d:.0} u") } else { String::new() }
+            if current_d.is_finite() { format!(" at {current_d:.0} u") } else { String::new() },
+            if light.is_empty() || light.len() == live.len() {
+                String::new()
+            } else {
+                format!(", {} light-only enemies skipped {light:x?}", light.len())
+            }
         )
     })
 }

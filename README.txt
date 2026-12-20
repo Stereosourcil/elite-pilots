@@ -1,4 +1,4 @@
-Elite Pilots (hf_elite_pilots) 1.38.7 - comportements des alliés IA pour HighFleet (Steam 1.163)
+Elite Pilots (hf_elite_pilots) 1.38.16 - comportements des alliés IA pour HighFleet (Steam 1.163)
 ==========================================================================
 
 Nécessite hf_ally (sans lui il n'y a pas d'alliés en combat) ; ne touche pas
@@ -107,7 +107,7 @@ behavior.json :
   shell_dodge_horizon 0..5 (défaut 2.5, 1.8 avant 0.65) : combien de secondes
                           à l'avance un impact est prédit (trajectoire en
                           ligne droite)
-  shell_dodge_margin 0..1000 (défaut 80) : marge ajoutée au rayon du vaisseau
+  shell_dodge_margin 0..1000 (défaut 150 depuis 1.38.10, 80 avant) : marge ajoutée au rayon du vaisseau
                           (tout le rayon depuis 0.65, la moitié avant) pour
                           décider qu'un obus va toucher
   shell_pressure 0..10    (défaut 0.5) : pression ajoutée par obus entrant
@@ -2074,6 +2074,10 @@ behavior.json :
                           vise l'ennemi le plus proche (jamais un navire à
                           capturer). Il garde sa cible si elle est à moins de
                           100 u de plus que le plus proche. false = choix du jeu.
+  ally_ignore_light       true/false (défaut true, 1.38.8) : l'allié ne prend pas
+                          pour cible un ennemi qui n'a que des canons du plus petit
+                          calibre (37 mm, MDL_CANNON_30_6), tant qu'il reste un autre
+                          ennemi. Il esquive quand même ses obus.
   missile_beam            true/false (défaut true, 1.14.3) : true = les alliés
                           esquivent un missile à ta façon (MBEAM : de travers à la
                           ligne du missile dès 3 s avant l'impact). false = les
@@ -2807,3 +2811,76 @@ Résultat 1.26.2 (log 15/12 17:11, 30 combats, même comportement que 1.26.1) : 
   - Inchangés : 37 / 57 mm, ennemis, ton vaisseau, le contrôle de tir AK-100 / D-80 (espacement,
     réserve, salves), la retenue avec un ami dans l'axe, la règle du chargeur plein du jeu.
   - Réglage ally_long_range (true).
+
+1.38.8 (19/12) - Les petits canons ne sont plus une cible
+  - Demande : « l'allié devrait ignorer les cibles ne possédant que le calibre 37mm ».
+  - La règle de la cible la plus proche (target_nearest) saute les ennemis dont tous les canons
+    sont du plus petit calibre (37 mm, MDL_CANNON_30_6). L'allié change de cible s'il visait l'un
+    d'eux. S'il ne reste que ceux-là, il les attaque.
+  - Inchangé : il esquive leurs obus et en tient compte pour se placer ; contrôle de tir, portée,
+    canons de 180 mm.
+  - Réglage ally_ignore_light (true). Ligne TARGET : « light-only enemies skipped ».
+
+1.38.9 (20/12) - Missile perdu : l'allié continue sur sa lancée
+  - Log 12:17 : A2 a été détruit par un missile verrouillé sur toi. Il était à 39 u de sa
+    trajectoire et glissait vers l'autre côté à 144 u/s (69 u de l'autre côté à l'impact).
+    Gardé de son côté (1.35.2), il a freiné jusqu'à 17 u/s et a fini sur la trajectoire.
+  - Contre un missile qui ne le vise pas, l'allié prend le côté où il sera à l'impact, son élan
+    compris, dès que ce point est à 30 u ou plus de l'autre côté. Sinon, règle de la 1.35.2.
+  - Ligne STRAY : « carried across ».
+
+1.38.10 (20/12) - Esquives avec plus de marge
+  - Demande : « arrêter que les alliés cherchent à esquiver de justesse les projectiles ».
+  - Anticipation (ANTI) : l'allié vise 80 u au-delà de son bord et du cône de la salve (10 avant).
+    Le boost est demandé dès que la poussée seule n'y suffit pas.
+  - Obus en vol : shell_dodge_margin passe à 150 (80 avant), aussi dans ta config.
+  - Missile qui ne le vise pas (STRAY) : rayon entier + 200 u (moitié du rayon + 150 avant).
+  - Contrepartie : plus d'obus pris en compte, donc plus de mouvement et de chauffe.
+
+1.38.11 (20/12) - Missile en approche : pas de demi-tour
+  - Corrections du log 12:31 : « C'est trop tard pour changer d'avis! », « il aurait du poursuivre
+    sur sa glissade. Faire demi tour pour esquiver une autre salve d'obus est très risqué ».
+  - SALVO : si la glissade met l'allié à 30 u ou plus de l'autre côté de l'axe des missiles quand
+    le premier arrive, il continue de ce côté (« carried across »), au lieu de revenir du sien.
+  - MBEAM : un demi-tour contre la glissade n'est pris que s'il finit 1 s avant le missile, avec
+    un freinage de 80 u/s par seconde (0,5 s et 110 avant). Sinon « too late to turn ».
+  - ANTI : avec un missile verrouillé sur lui à moins de 4 s, l'allié ne fait plus demi-tour
+    contre une salve d'obus ; il continue sa glissade en accélérant (« held missile slide »).
+
+1.38.12 (20/12) - Coup sec contre un missile (MJINK)
+  - Log 12:51, combat 5 : A1 a glissé devant un missile verrouillé sur lui. « il aurait juste
+    fallu qu'il fasse un net petit coup vers le haut ». Rien ne l'écartait de la ligne au dernier moment.
+  - Entre 1,5 s et 0,6 s avant le missile, si la glissade le ferait passer devant (à moins de son
+    rayon + 150 u de la ligne à l'impact), l'allié donne un net coup perpendiculaire à la ligne,
+    du côté où il est, à pleine poussée avec boost, tenu jusqu'au passage du missile (+0,3 s).
+  - Passe devant OPEN, DODGE, ANTI et le maintien MBEAM ; pas si ce côté est bloqué (sol, plafond,
+    mur) ni pendant une salve (SALVO). Ligne MJINK dans le log.
+
+1.38.13 (20/12) - MJINK aussi pendant les salves
+  - Correction du log 13:15 (A2, 2 missiles qui se suivent) : « descendre doucement, et ensuite faire
+    le fameux coup de boost net [...] Coup net un peu plus long vu que 2 missiles se suivent ».
+  - MJINK fonctionne aussi pendant une salve (SALVO) et passe devant son cap.
+  - Les missiles verrouillés qui arrivent moins d'1 s après le premier sont couverts par le même
+    coup, tenu jusqu'au passage du dernier (+0,3 s, 2,5 s au plus), boost sur la même durée.
+
+1.38.14 (20/12) - Traversée d'un missile à pleine poussée, sans boost
+  - Comme le joueur : quand l'allié traverse la trajectoire d'un missile verrouillé sur lui, il
+    sprinte (moteurs à fond, vitesse voulue 320 u/s) au lieu de rester presque au ralenti.
+  - Ce sprint n'est plus coupé parce que le cap pointe vers le groupe ennemi (A1, log 12:51 :
+    6 refus « foes », 170 u/s à 0,08 de poussée). Il l'est encore avec un ennemi juste devant
+    (450 u), le sol, le plafond, un mur ou des moteurs trop chauds. Aucun boost ajouté : le boost
+    reste réservé aux esquives. Ligne XSPRINT dans le log.
+
+1.38.15 (20/12) - MJINK seulement en approche lente
+  - Log 13:43 : en approche lente (moins de 100 u/s vers la ligne), le coup net marche (1 touché
+    sur 9). Plus vite, il retournait la glissade et l'allié s'arrêtait presque devant le missile
+    (150 -> 5 u/s), touché deux fois.
+  - MJINK seulement si l'allié approche de la ligne à moins de 100 u/s, et jamais si sa glissade
+    le fait déjà finir à plus de son rayon + 100 u de l'autre côté. Une traversée rapide continue
+    (sprint XSPRINT, sans boost).
+
+1.38.16 (20/12) - MJINK en approche plus lente encore
+  - Série de test 14:18 : entre 80 et 100 u/s vers la ligne du missile, l'allié mettait environ 1 s
+    à inverser sa vitesse et se retrouvait presque arrêté à l'impact (143 -> 31, 87 -> 1 u/s), touché.
+  - MJINK seulement si l'allié approche de la ligne à moins de 60 u/s (100 avant). Au-dessus, il
+    continue sa traversée (sprint, sans boost).

@@ -58,7 +58,13 @@ pub struct Info {
     /// v1.33.0: it carries a rocket launcher (gun OID ROCKET_PREFIX), and only rocket launchers.
     pub rockets: bool,
     pub rockets_only: bool,
+    /// v1.38.8: every gun it carries is of the smallest calibre key (LIGHT_KEY), at least one gun.
+    pub light_only: bool,
 }
+
+/// v1.38.8 (Stereosourcil, 19/12: "l'allié devrait ignorer les cibles ne possédant que le calibre 37mm"): the smallest
+/// calibre key (5, MDL_CANNON_30_6 in the logs).
+pub(crate) const LIGHT_KEY: i32 = 5;
 
 /// v1.33.0 (Stereosourcil, 17/12 18:05 log: "E3 a lancé des roquettes, A2 avait LARGEMENT le temps de réagir"): the
 /// RSZO 220 launchers (MDL_RSZO_220, ammo ITEM_AMMO_220MM, muzzle speed 150 u/s in the game's ammo table).
@@ -167,7 +173,7 @@ unsafe fn cover(ship: usize) -> (u32, usize, f32, f32) {
 
 /// What `ship` (an enemy) carries; read again every REREAD seconds; a change is logged (TOPARMOR / CALIBRE).
 pub unsafe fn info(ship: usize, now: f64) -> Info {
-    let unread = Info { heavy: false, top_cover: f32::NAN, rockets: false, rockets_only: false };
+    let unread = Info { heavy: false, top_cover: f32::NAN, rockets: false, rockets_only: false, light_only: false };
     let Ok(mut g) = CACHE.try_lock() else { return unread };
     let m = g.get_or_insert_with(HashMap::new);
     if let Some(&(t, i, _)) = m.get(&ship) {
@@ -186,6 +192,7 @@ pub unsafe fn info(ship: usize, now: f64) -> Info {
         top_cover: top,
         rockets: rockets > 0,
         rockets_only: rockets > 0 && rockets == total,
+        light_only: !keys.is_empty() && keys.iter().all(|&k| k <= LIGHT_KEY),
     };
     let shown = (i.heavy, if top.is_finite() { (top * 100.0).round() as i32 } else { -1 });
     let before = m.get(&ship).and_then(|e| e.2);
