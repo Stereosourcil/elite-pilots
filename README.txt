@@ -1,4 +1,4 @@
-Elite Pilots (hf_elite_pilots) 1.38.17 - comportements des alliés IA pour HighFleet (Steam 1.163)
+Elite Pilots (hf_elite_pilots) 1.38.18 - comportements des alliés IA pour HighFleet (Steam 1.163)
 ==========================================================================
 
 Nécessite hf_ally (sans lui il n'y a pas d'alliés en combat) ; ne touche pas
@@ -2078,6 +2078,9 @@ behavior.json :
                           pour cible un ennemi qui n'a que des canons du plus petit
                           calibre (37 mm, MDL_CANNON_30_6), tant qu'il reste un autre
                           ennemi. Il esquive quand même ses obus.
+  ally_chevron            true/false (défaut true, 1.38.18) : un petit chevron fin
+                          sous chaque vaisseau ami remplace l'étoile du jeu
+                          (recolorée par hf_ally). false = l'étoile revient.
   missile_beam            true/false (défaut true, 1.14.3) : true = les alliés
                           esquivent un missile à ta façon (MBEAM : de travers à la
                           ligne du missile dès 3 s avant l'impact). false = les
@@ -2888,3 +2891,10 @@ Résultat 1.26.2 (log 15/12 17:11, 30 combats, même comportement que 1.26.1) : 
 1.38.17 (20/12) - Log du joueur coupé par défaut
   - player_log passe à false par défaut (code et elite_pilots.json) : les lignes PLAYER et COURSE ne
     servent qu'aux analyses et faisaient grossir le log. debug_log était déjà à false.
+
+1.38.18 (20/12) - Chevron sous les alliés au lieu de l'étoile
+  - Demande : un repère plus discret que l'étoile cyan au-dessus des alliés. L'étoile est le sprite
+    sign_friend du jeu, recoloré par hf_ally (sa couleur, à 0x14029e009, n'est pas touchée).
+  - L'appel qui la dessine (0x14029e044) dessine à la place un petit chevron fin, cyan éteint à
+    70 %, 22 px sous le centre du vaisseau. Mêmes cas que l'étoile : vaisseau ami, pas en zoom lointain.
+  - Réglage ally_chevron (true). false = l'étoile revient. Ligne CHEVRON au démarrage.

@@ -23,6 +23,7 @@ mod fastthrust;
 mod flares;
 mod refill;
 mod overlay;
+mod chevron;
 mod evade;
 mod player;
 mod firecontrol;
@@ -597,6 +598,13 @@ unsafe extern "C" fn init() -> bool {
         }
         Ok(()) => {}
         Err(error) => log::warn!("hf_elite_pilots: in-battle overlay not installed: {error}"),
+    }
+    // v1.38.18: a chevron under friendly ships instead of the game's star. Separate: a clash only leaves the star.
+    chevron::configure(config.ally_chevron);
+    match chevron::install() {
+        Ok(true) => log::info!("hf_elite_pilots: CHEVRON friendly ships marked by a chevron instead of the star (ally_chevron)"),
+        Ok(false) => log::info!("hf_elite_pilots: CHEVRON off, the game's star stays (ally_chevron false)"),
+        Err(error) => log::warn!("hf_elite_pilots: chevron not installed, the star stays: {error}"),
     }
     true
 }

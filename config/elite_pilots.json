@@ -75,6 +75,7 @@
   "missile_beam": true,
   "target_nearest": true,
   "ally_ignore_light": true,
+  "ally_chevron": true,
   "over_top_armor_max": 0.25,
   "heavy_calibre_key": 25,
   "big_guns_big_targets": true,

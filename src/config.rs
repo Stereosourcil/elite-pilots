@@ -137,6 +137,9 @@ pub(crate) struct Config {
     /// v1.38.8 (Stereosourcil, 19/12): true = the nearest-target rule skips enemies armed only with the smallest guns
     /// while any other enemy is left (target.rs). Default true.
     pub(crate) ally_ignore_light: bool,
+    /// v1.38.18 (Stereosourcil, 20/12): true = a small chevron under friendly ships instead of the game's star
+    /// (chevron.rs). Default true.
+    pub(crate) ally_chevron: bool,
     pub(crate) over_top_armor_max: f32,
     pub(crate) heavy_calibre_key: i32,
     /// v1.16.0: allies' 180 mm guns (heavy_calibre_key) fire only at targets with >= big_gun_min_share of the
@@ -331,6 +334,7 @@ impl Default for Config {
             missile_beam: true,
             target_nearest: true,
             ally_ignore_light: true,
+            ally_chevron: true,
             over_top_armor_max: 0.25,
             heavy_calibre_key: 25,
             big_guns_big_targets: true,
