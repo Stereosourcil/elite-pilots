@@ -1,4 +1,4 @@
-Elite Pilots (hf_elite_pilots) 1.38.16 - comportements des alliés IA pour HighFleet (Steam 1.163)
+Elite Pilots (hf_elite_pilots) 1.38.17 - comportements des alliés IA pour HighFleet (Steam 1.163)
 ==========================================================================
 
 Nécessite hf_ally (sans lui il n'y a pas d'alliés en combat) ; ne touche pas
@@ -2189,7 +2189,7 @@ behavior.json :
                           se rapproche.
   ak100_reserve_distance  distance (défaut 1000) au-delà de laquelle la réserve
                           est gardée.
-  player_log              true/false (défaut true, 0.75) : quatre lignes par
+  player_log              true/false (défaut false depuis 1.38.17, 0.75) : quatre lignes par
                           seconde sur le vaisseau du JOUEUR (« PLAYER » dans le
                           log), pour analyser ses bonnes manœuvres : position,
                           vitesse, pièces ; obus qui le toucheraient s'il
@@ -2884,3 +2884,7 @@ Résultat 1.26.2 (log 15/12 17:11, 30 combats, même comportement que 1.26.1) : 
     à inverser sa vitesse et se retrouvait presque arrêté à l'impact (143 -> 31, 87 -> 1 u/s), touché.
   - MJINK seulement si l'allié approche de la ligne à moins de 60 u/s (100 avant). Au-dessus, il
     continue sa traversée (sprint, sans boost).
+
+1.38.17 (20/12) - Log du joueur coupé par défaut
+  - player_log passe à false par défaut (code et elite_pilots.json) : les lignes PLAYER et COURSE ne
+    servent qu'aux analyses et faisaient grossir le log. debug_log était déjà à false.

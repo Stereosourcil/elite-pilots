@@ -386,7 +386,7 @@ impl Default for Config {
             standard_retreat: true,
             debug_log: false,
             debug_overlay: false,
-            player_log: true,
+            player_log: false,
             ak100_fire_control: true,
             molot_fire_control: true,
             ak100_volley: true,
