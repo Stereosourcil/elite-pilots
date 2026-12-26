@@ -1,4 +1,4 @@
-Elite Pilots (hf_elite_pilots) 1.38.43 - comportements des alliés IA pour HighFleet (Steam 1.163)
+Elite Pilots (hf_elite_pilots) 1.38.44 - comportements des alliés IA pour HighFleet (Steam 1.163)
 ==========================================================================
 
 Nécessite hf_ally (sans lui il n'y a pas d'alliés en combat) ; ne touche pas
@@ -3152,3 +3152,8 @@ Résultat 1.26.2 (log 15/12 17:11, 30 combats, même comportement que 1.26.1) : 
     reste alors à 600 u ou plus de chaque ennemi et ne fait plus de passe au contact.
   - Le recul se fait sans boost. Les esquives, la retraite et les alliés légers ne changent pas.
   - Réglage slow_ally_distance (0 = comme avant). Lignes SLOW dans le log.
+
+1.38.44 (27/12) - Compatible avec hf_hee
+  - hf_hee 0.13.6 ne se chargeait pas avec Elite Pilots : les deux mods modifiaient le même test de
+    portée des canons. Elite Pilots agit maintenant juste avant et laisse ce test intact.
+  - Le tir à longue portée des alliés (ally_long_range) ne change pas.
