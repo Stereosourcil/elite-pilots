@@ -421,6 +421,39 @@ pub(super) unsafe fn rule_stock_course(ctx: &mut Steer) -> bool {
             }
         }
     }
+    // v1.38.20, HEAVYHOLD (see placement::heavy_wanted): the same toward each 180 mm enemy, fading out from the held
+    // distance to RANGE_APPROACH_MARGIN outside it, so the ally still closes in to fire
+    if !leaving && !retreat && profile.goes_close {
+        let wanted = heavy_wanted(ctx.own_reach_2);
+        for &(hx, hy) in &ctx.heavy_pos {
+            let (ex, ey) = (hx - sx, hy - sy);
+            let d = ex.hypot(ey);
+            if d.is_finite() && d > 1.0 && d < wanted + RANGE_APPROACH_MARGIN {
+                let toward = (vx * ex + vy * ey) / d;
+                if toward > 0.0 {
+                    let share = (1.0 - (d - wanted) / RANGE_APPROACH_MARGIN).clamp(0.0, 1.0);
+                    vx -= ex / d * toward * share;
+                    vy -= ey / d * toward * share;
+                }
+            }
+        }
+    }
+    // v1.38.43 (slow.rs): the same for a slow ally, toward each enemy
+    if !leaving && !retreat && ctx.slow_hold > 0.0 {
+        let wanted = ctx.slow_hold;
+        for &(ex, ey) in &ctx.enemy_pos {
+            let (ex, ey) = (ex - sx, ey - sy);
+            let d = ex.hypot(ey);
+            if d.is_finite() && d > 1.0 && d < wanted + RANGE_APPROACH_MARGIN {
+                let toward = (vx * ex + vy * ey) / d;
+                if toward > 0.0 {
+                    let share = (1.0 - (d - wanted) / RANGE_APPROACH_MARGIN).clamp(0.0, 1.0);
+                    vx -= ex / d * toward * share;
+                    vy -= ey / d * toward * share;
+                }
+            }
+        }
+    }
     let (mut nx, mut ny) = (vx + px, vy + py);
     ctrace.push(("stock", vx, vy));
     ctrace.push(("sum", nx, ny));

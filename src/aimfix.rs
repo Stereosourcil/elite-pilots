@@ -413,6 +413,11 @@ unsafe fn shift(creature: usize) -> (f32, f32) {
 unsafe extern "C" fn fix_aim(creature: usize) {
     OFFSET[0].store(0, Ordering::Relaxed);
     OFFSET[1].store(0, Ordering::Relaxed);
+    // v1.38.30: the guns aim at a missile or an aircraft (threat link, node +0xb18): the correction learnt on the ship's
+    // target does not apply
+    if live_ship(creature) && read::<usize>(creature + 0xb18) != 0 {
+        return;
+    }
     let result = catch_unwind(AssertUnwindSafe(|| shift(creature)));
     match result {
         Ok((x, y)) if x.is_finite() && y.is_finite() => {

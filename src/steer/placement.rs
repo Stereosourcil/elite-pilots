@@ -66,7 +66,7 @@ pub(crate) const STRIKE_STOP: f32 = 200.0;
 /// v1.25.1, log only (Stereosourcil, 15/12: why does STRIKE never start? 0 in the 11:59 log's 30 battles): per allied tick,
 /// the first STRIKE condition that failed, summed over all allies and logged every STRIKE_WHY_SECONDS of game time
 /// (STRIKEWHY line). v1.26.0 slots: STRIKE_WHY_NAMES.
-pub(crate) static STRIKE_WHY: Mutex<(f64, [u32; 12])> = Mutex::new((0.0, [0; 12]));
+pub(crate) static STRIKE_WHY: Mutex<(f64, [u32; 13])> = Mutex::new((0.0, [0; 13]));
 pub(crate) const STRIKE_WHY_SECONDS: f64 = 20.0;
 /// Per ally: the enemy it strikes (logged once per strike).
 /// v1.26.0: (enemy, start time, start distance, start health) for the STRIKE end line.
@@ -105,10 +105,12 @@ pub(crate) const SIDE_WEIGHT: f32 = 5.0;
 pub(crate) const SIDE_OVER: f32 = 1.5;
 pub(crate) const SIDE_BRAKE_SPEED: f32 = 120.0;
 /// STRIKE_WHY slot names (v1.26.0 conditions).
-pub(crate) const STRIKE_WHY_NAMES: [&str; 12] =
-    ["leaving", "no dodges", "missile", "shot due", "no enemy", "too far", "too close", "aimed at", "targets us", "aim close", "ok", "profile"];
+pub(crate) const STRIKE_WHY_NAMES: [&str; 13] =
+    ["leaving", "no dodges", "missile", "shot due", "no enemy", "too far", "too close", "aimed at", "targets us", "aim close", "ok", "profile", "heavy"];
 /// v1.38.2: STRIKE_WHY slot of a profile that does not go in close (Artillerie).
 pub(crate) const STRIKE_WHY_PROFILE: usize = 11;
+/// v1.38.20: STRIKE_WHY slot of an enemy with 180 mm guns, or one within HEAVY_DISTANCE of such an enemy.
+pub(crate) const STRIKE_WHY_HEAVY: usize = 12;
 /// v1.13.3: between shots, every enemy aiming at the ally (its aim line on it) within AWAY_AIM_DISTANCE pushes it
 /// away, up to AWAY_AIM_WEIGHT at contact (CLOSE only acts within 450 u and ignores who aims). Log: AWAY.
 pub(crate) const AWAY_AIM_DISTANCE: f32 = 800.0;
@@ -159,6 +161,18 @@ pub(crate) static OVER_TOP_ARMOR_MAX: AtomicU32 = AtomicU32::new(0x3e80_0000); /
 /// approchée"): no UNDER / OVER point within this distance of a heavy enemy (foes.rs), and every ally is pushed off a
 /// heavy enemy closer than this (the CLOSE push, 35., with this range instead of CLOSE_DISTANCE).
 pub(crate) const HEAVY_DISTANCE: f32 = 800.0;
+/// v1.38.20, HEAVYHOLD (profiles with `goes_close`, Standard; Stereosourcil, 24/12: a real safety distance against 180 mm
+/// guns): closer to a heavy enemy than HEAVY_DISTANCE (at most FIRING_SHARE of the ally's own reach, else it could never
+/// fire), RANGE_LOOKAHEAD s ahead at its closing speed, a push off it of up to RANGE_WEIGHT, full RANGE_RAMP inside. The
+/// CLOSE push alone is about 1.5 at 600 u. The game's own course loses its part toward it (motion.rs), and STRIKE /
+/// ISOLATED, which replace the final course, do not run against it.
+pub(crate) fn heavy_wanted(own_reach: f32) -> f32 {
+    if own_reach.is_finite() && own_reach > 0.0 {
+        HEAVY_DISTANCE.min(own_reach * FIRING_SHARE)
+    } else {
+        HEAVY_DISTANCE
+    }
+}
 pub(crate) const UNDER_WEIGHT: f32 = 6.0;
 /// Within this distance of its point the push fades (no circling around it).
 pub(crate) const UNDER_ARRIVE: f32 = 150.0;
@@ -1064,9 +1078,24 @@ pub(super) unsafe fn rule_under_target(ctx: &mut Steer) {
     let foe_info: Vec<foes::Info> = enemy_ships.iter().map(|&e| foes::info(e, now_f)).collect();
     let heavy_pos: Vec<(f32, f32)> =
         enemy_pos.iter().zip(&foe_info).filter(|(_, i)| i.heavy).map(|(&p, _)| p).collect();
+    // v1.38.43 (slow.rs): too slow to dodge a shell, the ship keeps its distance from every enemy
+    let mut slow_hold = 0.0f32;
+    if slow::distance() > 0.0 && sheet(ctx.profile).goes_close {
+        if let Some(v) = body_velocity(creature) {
+            let (slow, line) = slow::note(creature, now_f, v);
+            if let Some(line) = line.filter(|_| DEBUG_LOG.load(Ordering::Relaxed)) {
+                log::info!("hf_elite_pilots: {line}");
+            }
+            if slow {
+                let reach = ctx.own_reach_2;
+                slow_hold = if reach.is_finite() && reach > 0.0 { slow::distance().min(reach * FIRING_SHARE) } else { slow::distance() };
+            }
+        }
+    }
+    ctx.slow_hold = slow_hold;
     let near_heavy = |x: f32, y: f32| heavy_pos.iter().any(|h| (h.0 - x).hypot(h.1 - y) < HEAVY_DISTANCE);
     // v1.38.2: not for a profile that does not go in close (Artillerie)
-    if !leaving && sheet(ctx.profile).goes_close && shots.is_empty() && missiles_on_us == 0 && sx.is_finite() && sy.is_finite() {
+    if !leaving && sheet(ctx.profile).goes_close && slow_hold <= 0.0 && shots.is_empty() && missiles_on_us == 0 && sx.is_finite() && sy.is_finite() {
         let (ready, total) = guns_ready(creature, UNDER_FIRE_SECONDS);
         if total > 0 && ready * 2 >= total {
             let speed_u = if vel_x.is_finite() && vel_y.is_finite() { vel_x.hypot(vel_y).max(UNDER_MIN_SPEED) } else { UNDER_MIN_SPEED };
@@ -1233,6 +1262,66 @@ pub(super) unsafe fn rule_close(ctx: &mut Steer) {
             py += rgy;
         }
     }
+    // v1.38.20, HEAVYHOLD (see heavy_wanted): off the heavy enemy the ship is, or soon will be, the furthest inside of
+    let mut heavy_hold = false;
+    if !leaving && !retreat && profile.goes_close {
+        let wanted = heavy_wanted(own_reach);
+        let worst = heavy_pos
+            .iter()
+            .filter_map(|&(hx, hy)| {
+                let (dx, dy) = (sx - hx, sy - hy);
+                let d = dx.hypot(dy);
+                if !(d.is_finite() && d > 1.0) {
+                    return None;
+                }
+                let closing = (-(ctx.vel_x * dx + ctx.vel_y * dy) / d).max(0.0);
+                let ahead = if closing.is_finite() { d - closing * RANGE_LOOKAHEAD } else { d };
+                (ahead < wanted).then_some((ahead, dx / d, dy / d))
+            })
+            .min_by(|a, b| a.0.partial_cmp(&b.0).unwrap_or(std::cmp::Ordering::Equal));
+        if let Some((ahead, ux, uy)) = worst {
+            let k = ((wanted - ahead) / RANGE_RAMP).min(1.0) * RANGE_WEIGHT;
+            rgx = ux * k;
+            rgy = uy * k;
+            if sy > GROUND_FLOOR_Y && rgy > 0.0 {
+                rgy = 0.0;
+            }
+            px += rgx;
+            py += rgy;
+            heavy_hold = true;
+        }
+    }
+    // v1.38.43 (slow.rs): a slow ally, off every enemy it is, or soon will be, too close to. The pushes add up (between
+    // two enemies they cancel out instead of swinging from one to the other), RANGE_WEIGHT at most in all.
+    if !leaving && !retreat && ctx.slow_hold > 0.0 {
+        let wanted = ctx.slow_hold;
+        let (mut ox, mut oy) = (0.0f32, 0.0f32);
+        for &(ex, ey) in &ctx.enemy_pos {
+            let (dx, dy) = (sx - ex, sy - ey);
+            let d = dx.hypot(dy);
+            if !(d.is_finite() && d > 1.0) {
+                continue;
+            }
+            let closing = (-(ctx.vel_x * dx + ctx.vel_y * dy) / d).max(0.0);
+            let ahead = if closing.is_finite() { d - closing * RANGE_LOOKAHEAD } else { d };
+            if ahead < wanted {
+                let k = ((wanted - ahead) / RANGE_RAMP).min(1.0) * RANGE_WEIGHT;
+                ox += dx / d * k;
+                oy += dy / d * k;
+                heavy_hold = true;
+            }
+        }
+        let over = (ox.hypot(oy) / RANGE_WEIGHT).max(1.0);
+        (ox, oy) = (ox / over, oy / over);
+        if sy > GROUND_FLOOR_Y && oy > 0.0 {
+            oy = 0.0;
+        }
+        rgx += ox;
+        rgy += oy;
+        px += ox;
+        py += oy;
+    }
+    ctx.heavy_hold = heavy_hold;
     ctx.rgx = rgx;
     ctx.rgy = rgy;
     // v1.38.5, SIDE (see SIDE_LINE)
@@ -1509,6 +1598,9 @@ pub(super) unsafe fn rule_strike(ctx: &mut Steer) {
                     5
                 } else if d <= STRIKE_STOP {
                     6
+                } else if ctx.heavy_hold || ctx.slow_hold > 0.0 || ctx.heavy_pos.iter().any(|h| (h.0 - ex).hypot(h.1 - ey) < HEAVY_DISTANCE) {
+                    // v1.38.20: never at a 180 mm enemy, nor at one standing next to it; v1.38.43: never for a slow ally
+                    STRIKE_WHY_HEAVY
                 } else if if current.map(|c| c.0) == Some(e) {
                     // v1.26.1: during a strike only a close aimer (not the struck enemy) ends it
                     aimers.iter().any(|&(ox, oy, _, _)| {
@@ -1552,7 +1644,7 @@ pub(super) unsafe fn rule_strike(ctx: &mut Steer) {
                     let c = w.1;
                     let parts: Vec<String> = STRIKE_WHY_NAMES.iter().zip(c.iter()).map(|(n, v)| format!("{n} {v}")).collect();
                     log::info!("hf_elite_pilots: STRIKEWHY {:.0} s | {}", now - w.0, parts.join(" | "));
-                    *w = (now, [0; 12]);
+                    *w = (now, [0; 13]);
                 }
             }
         }
@@ -1637,7 +1729,7 @@ pub(super) unsafe fn rule_isolated(ctx: &mut Steer) {
         let now_i = read::<f64>(CLOCK);
         // (enemy, x, y, distance, exposure)
         let mut cands: Vec<(usize, f32, f32, f32, f32)> = Vec::new();
-        if !leaving && dodges && !strike_on && aimed_at == 0 && missiles_on_us == 0 && shots.is_empty()
+        if !leaving && dodges && !strike_on && !ctx.heavy_hold && aimed_at == 0 && missiles_on_us == 0 && shots.is_empty()
             && under_target.is_none() && sx.is_finite() && sy.is_finite() && sheet(ctx.profile).goes_close
         {
             // the armed enemy guns and their aim lines (position, unit aim)
@@ -1744,8 +1836,9 @@ pub(super) unsafe fn rule_target(ctx: &mut Steer) {
     let mut ny = ctx.ny;
     let mut nx = ctx.nx;
     // 52. v1.22.0 (target.rs, Stereosourcil: "il faut que l'allié cible l'ennemi le plus proche"): target = nearest enemy
-    if !leaving && allied_ai(creature) {
-        if let Some(line) = target::nearest(creature, sx, sy, &enemy_ships, read::<f64>(CLOCK)) {
+    // v1.38.22: a ship with 180 mm guns has its own choice (biggun.rs)
+    if !leaving && allied_ai(creature) && !biggun::chooses(creature) && !bombers::chooses(creature) {
+        if let Some(line) = target::choose(creature, sx, sy, &enemy_ships, read::<f64>(CLOCK), false) {
             if DEBUG_LOG.load(Ordering::Relaxed) {
                 log::info!("hf_elite_pilots: {line}");
             }

@@ -146,6 +146,19 @@ pub unsafe fn maybe_order(ship: usize, hp: f32) -> bool {
     if !damaged && !doomed && !dry {
         return false;
     }
+    let why = if dry {
+        format!("no ammo box left ({:.0}% of its parts)", hp * 100.0)
+    } else if doomed {
+        format!("on fire with no fire suppression left ({:.0}% of its parts)", hp * 100.0)
+    } else {
+        format!("{:.0}% of its parts left (< {:.0}%)", hp * 100.0, t * 100.0)
+    };
+    order_out(ship, &why)
+}
+
+/// Orders `ship` (an allied AI ship) out of the battle for the reason `why`, once. Split out of maybe_order in
+/// v1.38.25 for bombers.rs, same order.
+pub unsafe fn order_out(ship: usize, why: &str) -> bool {
     let state = read::<i32>(ship + OFF_DRIVER_STATE);
     if state != 1 {
         return false; // not plainly fighting (already flying out, dead, or something else)
@@ -161,13 +174,6 @@ pub unsafe fn maybe_order(ship: usize, hp: f32) -> bool {
     left.push((ship, role));
     (ship as *mut i32).byte_add(OFF_ORDER_ROLE).write_unaligned(ROLE_OUT);
     (ship as *mut i32).byte_add(OFF_DRIVER_STATE).write_unaligned(STATE_OUT);
-    let why = if dry {
-        format!("no ammo box left ({:.0}% of its parts)", hp * 100.0)
-    } else if doomed {
-        format!("on fire with no fire suppression left ({:.0}% of its parts)", hp * 100.0)
-    } else {
-        format!("{:.0}% of its parts left (< {:.0}%)", hp * 100.0, t * 100.0)
-    };
     log::info!("hf_elite_pilots: LEAVING {ship:#x}: {why}, ordered out of the battle (role {role} -> {ROLE_OUT})");
     true
 }

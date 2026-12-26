@@ -110,6 +110,15 @@ pub(crate) struct Config {
     /// v1.21.0 (Stereosourcil, 12/12): allied AI ships take this times the damage (damage.rs), as the game gives the
     /// player's own ship x 0.6. 1 = off.
     pub(crate) ally_damage_taken: f32,
+    /// v1.38.24 (Stereosourcil, 25/12): every AI ship, allied or enemy, gets the player's damage x 0.6 and blast heat
+    /// x 0.5, under the game's own difficulty conditions (durability.rs). ally_damage_taken multiplies on top.
+    pub(crate) ai_player_durability: bool,
+    /// v1.38.27: seconds between two allies coming into the battle, instead of hf_ally's 3 (allygap.rs). 3 = hf_ally's.
+    pub(crate) ally_gap_seconds: f32,
+    /// v1.38.28: with more than 4 ships, turbine and engine sounds are no longer cut and restarted in turn (enginesound.rs).
+    pub(crate) engine_sound_fix: bool,
+    /// v1.38.24: most enemy missiles following one allied AI ship at a time (missiles.rs). 0 = no limit.
+    pub(crate) enemy_missiles_per_ally: u32,
     /// v1.21.0: the price of it: allied AI ships' gun reload rate times this (stock_reload.rs), so their damage per
     /// second is scaled alike. 1 = off.
     pub(crate) ally_damage_dealt: f32,
@@ -132,6 +141,15 @@ pub(crate) struct Config {
     /// v1.14.3: true = allies dodge a missile as Stereosourcil does (MBEAM: square across the missile's line from 3 s out);
     /// false = the older missile rules (MDASH, beam, breaks).
     pub(crate) missile_beam: bool,
+    /// v1.38.35: a light dive before the missile, then a turn up (missile_dodge.rs DIP).
+    pub(crate) missile_dip: bool,
+    /// v1.38.39: away from the missiles, with flares, when there is no good way across (missile_dodge.rs FLEE).
+    pub(crate) missile_flee: bool,
+    /// v1.38.41: full power across when the ship's path meets the missile's (missile_dodge.rs CROSS).
+    pub(crate) missile_cross: bool,
+    /// v1.38.43 (Stereosourcil, 26/12): Standard allies too slow to dodge a shell (slow.rs) keep this distance (u) from
+    /// the enemies, never past FIRING_SHARE x their weapon reach. 0 = off. Default 600.
+    pub(crate) slow_ally_distance: f32,
     /// v1.22.0 (target.rs): true = each allied AI ship targets the nearest enemy (not a prize ship).
     pub(crate) target_nearest: bool,
     /// v1.38.8 (Stereosourcil, 19/12): true = the nearest-target rule skips enemies armed only with the smallest guns
@@ -140,12 +158,27 @@ pub(crate) struct Config {
     /// v1.38.18 (Stereosourcil, 20/12): true = a small chevron under friendly ships instead of the game's star
     /// (chevron.rs). Default true.
     pub(crate) ally_chevron: bool,
+    /// v1.38.23 (Stereosourcil, 24/12): false = the game's pre-fire aim lines are hidden on friendly ships
+    /// (aimlines.rs); the enemies keep theirs. Default false.
+    pub(crate) ally_aim_lines: bool,
     pub(crate) over_top_armor_max: f32,
     pub(crate) heavy_calibre_key: i32,
-    /// v1.16.0: allies' 180 mm guns (heavy_calibre_key) fire only at targets with >= big_gun_min_share of the
-    /// biggest enemy's part count (biggun.rs).
+    /// v1.38.22: an allied ship with 180 mm guns (heavy_calibre_key) targets the biggest enemy (biggun.rs).
     pub(crate) big_guns_big_targets: bool,
-    pub(crate) big_gun_min_share: f32,
+    /// v1.38.25: an allied ship with bombs and no gun above 37 mm targets the most armoured enemy and leaves once its
+    /// bombs are gone (bombers.rs).
+    pub(crate) light_bombers: bool,
+    /// v1.38.30 (missilegun.rs): an ally's 37 mm hold while a missile follows it, then fire at it in short bursts from
+    /// light_gun_missile_distance u (beyond the ship's radius), light_gun_missile_burst rounds each.
+    pub(crate) light_guns_vs_missiles: bool,
+    pub(crate) light_gun_missile_distance: f32,
+    pub(crate) light_gun_missile_burst: u32,
+    /// v1.38.34: with 37 mm only and no missile following the ship: the distance and the burst for the others' missiles
+    /// farther than light_gun_missile_distance.
+    pub(crate) light_gun_far_distance: f32,
+    pub(crate) light_gun_far_burst: u32,
+    /// v1.38.30: allies' guns never aim at a missile that does not follow them; v1.38.31: except ships with 37 mm only.
+    pub(crate) guns_own_missiles: bool,
     /// v1.16.0: allies launch interceptors (Sprint) only at a missile chasing them (sprinthold.rs).
     pub(crate) sprint_own_missiles: bool,
     /// v0.62: hf_ai's missile evasion (ai_flares evade / panic / roll) no longer steers allied AI ships; this
@@ -245,6 +278,8 @@ pub(crate) struct Config {
     pub(crate) missile_armor_min: u32,
     /// v1.9.0: never a missile launch while the ship flies faster than this horizontally (u/s); 0 = no limit.
     pub(crate) missile_max_speed_x: f32,
+    /// v1.38.40: nor while its target is more than this many degrees below it (missiles.rs MAX_BELOW); 0 = no limit.
+    pub(crate) missile_max_below: f32,
     /// v1.7: during a dodge (shot anticipation, weave, brake, shell swerve, missile break), the engines follow the new
     /// push at once instead of through the game's 6-tick smoothing filter, as the player's do.
     /// v1.7.2: off by default. 1.7.1 log: on 99 % of the time under fire, it let the ship reach the velocity asked and
@@ -325,6 +360,10 @@ impl Default for Config {
             standard_dodge: true,
             ai_reload_stock: true,
             ally_damage_taken: 1.0,
+            ai_player_durability: true,
+            ally_gap_seconds: 0.5,
+            engine_sound_fix: true,
+            enemy_missiles_per_ally: 2,
             ally_damage_dealt: 1.0,
             ally_mirror_engines: false,
             standard_min_standoff: 0.0,
@@ -332,13 +371,24 @@ impl Default for Config {
             test_unlimited_speed: false,
             test_draw_every: 1,
             missile_beam: true,
+            missile_dip: true,
+            missile_flee: true,
+            missile_cross: true,
+            slow_ally_distance: 600.0,
             target_nearest: true,
             ally_ignore_light: true,
             ally_chevron: true,
+            ally_aim_lines: false,
             over_top_armor_max: 0.25,
             heavy_calibre_key: 25,
             big_guns_big_targets: true,
-            big_gun_min_share: 0.7,
+            light_bombers: true,
+            light_guns_vs_missiles: true,
+            light_gun_missile_distance: 500.0,
+            light_gun_missile_burst: 8,
+            light_gun_far_distance: 1200.0,
+            light_gun_far_burst: 20,
+            guns_own_missiles: true,
             sprint_own_missiles: true,
             override_hf_ai_evade: true,
             override_hf_ai_tactics: true,
@@ -380,6 +430,7 @@ impl Default for Config {
             hold_fire_friends: true,
             missile_armor_min: 10,
             missile_max_speed_x: 100.0,
+            missile_max_below: 45.0,
             fast_thrust: false,
             dodge_boost: 2.0,
             dodge_boost_seconds: 1.0,

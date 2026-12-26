@@ -28,6 +28,12 @@ None of this was tuned by feel. Most of the rules come from my own games: I comp
 
 *Smartfire: volleys and aim correction.*
 
+**Shooting down missiles.** When a Zenith missile comes after an ally, its 37 mm guns save their ammo, then fire short bursts at the missile once it gets close. Ships that only carry 37 mm guns also cover the others, as long as no friendly ship is in the line of fire.
+
+![37 mm guns against Zenith missiles](docs/37mm.webp)
+
+*37 mm guns firing in bursts at Zenith missiles.*
+
 **Falling back.** Under too much fire, the ally backs off for a few seconds and then comes back. It only leaves the battle when it's too badly damaged (less than 70% of its parts left), when it's burning with no fire suppression left, or when it has no ammo box left.
 
 ## Profiles

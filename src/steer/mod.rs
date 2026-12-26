@@ -556,6 +556,8 @@ pub(super) struct Steer {
     pub(super) chase: Option<(f32, f32, f32)>,
     pub(super) msoon: Option<(usize, f32, f32, f32, f32, f32)>,
     pub(super) chasing: Vec<(f32, f32, f32, f32, f32)>,
+    /// v1.38.29: the missile body of each `chasing` entry.
+    pub(super) chasing_bodies: Vec<usize>,
     pub(super) m_vx: f32,
     pub(super) m_vy: f32,
     pub(super) first_axis: (f32, f32),
@@ -683,6 +685,9 @@ pub(super) struct Steer {
     pub(super) sdx: f32,
     pub(super) cly: f32,
     pub(super) heavy_close: bool,
+    pub(super) heavy_hold: bool,
+    /// v1.38.43 (slow.rs): the distance a slow ally keeps from every enemy, 0 = not slow
+    pub(super) slow_hold: f32,
     pub(super) ctrace: Vec<(&'static str, f32, f32)>,
     // rule_beam
     pub(super) beam: bool,
@@ -752,6 +757,12 @@ pub(super) struct Steer {
     // rule_salvo
     pub(super) salvo: bool,
     pub(super) mjink: bool,
+    // rule_mbeam: away from the missiles
+    pub(super) flee: bool,
+    // rule_upturn
+    pub(super) upturn: bool,
+    // rule_cross
+    pub(super) cross: bool,
     // rule_missile_guard
     pub(super) mguard: bool,
     // rule_close_gun_guard
@@ -829,6 +840,8 @@ pub(crate) unsafe fn artillery_steer(creature: usize) {
     rule_mbeam(ctx);
     rule_salvo(ctx);
     rule_missile_jink(ctx);
+    rule_upturn(ctx);
+    rule_cross(ctx);
     rule_missile_guard(ctx);
     rule_close_gun_guard(ctx);
     rule_own_missile_guard(ctx);

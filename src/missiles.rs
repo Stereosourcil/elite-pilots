@@ -87,6 +87,28 @@ pub fn recent_launch(ship: usize, now: f64, seconds: f64) -> Option<usize> {
     (now >= at && now - at <= seconds && target != 0).then_some(target)
 }
 
+/// v1.38.40 (Stereosourcil, 26/12: "ces missiles stockés sont pointés vers le haut, donc s'il lance un missile vers un
+/// ennemi qui est en dessous de lui, il y a des risques"): no launch while the target is more than this many degrees
+/// below the ship's horizontal (f32 bits; 0 = no limit). 18:44 log, t 233.02: target 666 u aside and 1595 u below, the
+/// missile turned back over its own ship and hit it 1.9 s later (-24 %, fire).
+static MAX_BELOW: AtomicU32 = AtomicU32::new(0x4234_0000); // 45.0
+/// Per allied ship: the last "too far below" line.
+static BELOW_LOGGED: Mutex<Option<HashMap<usize, f64>>> = Mutex::new(None);
+
+pub fn configure_below(deg: f32) {
+    MAX_BELOW.store(deg.to_bits(), Ordering::Relaxed);
+    log::info!("hf_elite_pilots: allied AI missiles: never at a target more than {deg:.0} degrees below the ship (0 = no limit)");
+}
+
+/// Degrees of `target` below the horizontal of `ship` (y grows downward), when over the limit.
+unsafe fn too_far_below(ship: usize, target: usize) -> Option<f32> {
+    let limit = f32::from_bits(MAX_BELOW.load(Ordering::Relaxed));
+    let dx = read::<f32>(target + OFF_POS_X) - read::<f32>(ship + OFF_POS_X);
+    let dy = read::<f32>(target + OFF_POS_Y) - read::<f32>(ship + OFF_POS_Y);
+    let deg = dy.atan2(dx.abs()).to_degrees();
+    (limit > 0.0 && deg.is_finite() && deg > limit).then_some(deg)
+}
+
 pub fn configure(min: u32, max_vx: f32) {
     MIN_ARMOR.store(min, Ordering::Relaxed);
     MAX_VX.store(max_vx.to_bits(), Ordering::Relaxed);
@@ -130,7 +152,7 @@ unsafe fn count_plates(ship: usize) -> u32 {
     n
 }
 
-unsafe fn plates(target: usize, now: f64) -> u32 {
+pub(crate) unsafe fn plates(target: usize, now: f64) -> u32 {
     let Ok(mut g) = COUNTS.try_lock() else { return count_plates(target) };
     let m = g.get_or_insert_with(HashMap::new);
     if m.len() > 128 {
@@ -222,7 +244,21 @@ pub unsafe fn tick(ship: usize, now: f64) {
             }
         }
     }
-    if armour || speed || friend.is_some() {
+    let below = too_far_below(ship, target);
+    if let (Some(deg), true) = (below, DEBUG_LOG.load(Ordering::Relaxed)) {
+        if let Ok(mut g) = BELOW_LOGGED.try_lock() {
+            let m = g.get_or_insert_with(HashMap::new);
+            if m.len() > 64 {
+                m.clear();
+            }
+            let last = m.get(&ship).copied().unwrap_or(f64::NEG_INFINITY);
+            if !(now >= last && now - last < FRIEND_LOG_GAP) {
+                m.insert(ship, now);
+                log::info!("hf_elite_pilots: MSAVE {ship:#x} t {now:.2}: target {target:#x} is {deg:.0} deg below: missile held");
+            }
+        }
+    }
+    if armour || speed || friend.is_some() || below.is_some() {
         let cd = read::<f32>(ship + OFF_LAUNCH_CD);
         if !(cd.is_finite() && cd >= HOLD) {
             ((ship + OFF_LAUNCH_CD) as *mut f32).write_unaligned(HOLD);
@@ -252,6 +288,122 @@ pub unsafe fn tick(ship: usize, now: f64) {
                     (false, false) => "allowed",
                 }
             );
+        }
+    }
+}
+
+// ---- v1.38.24: missiles in flight at one ally ----
+
+/// Most missiles that may follow one allied AI ship; 0 = no limit.
+static PER_ALLY: AtomicU32 = AtomicU32::new(2);
+/// Seconds between two CAP lines per enemy ship (debug_log).
+const CAP_LOG_GAP: f64 = 3.0;
+static CAP_LOGGED: Mutex<Option<HashMap<usize, f64>>> = Mutex::new(None);
+
+pub fn configure_cap(per_ally: u32) {
+    PER_ALLY.store(per_ally, Ordering::Relaxed);
+}
+
+/// The ship a target link points at: the ship itself, or the owner of the part.
+unsafe fn target_ship(target: usize) -> Option<usize> {
+    if !plausible(target) {
+        return None;
+    }
+    let ship = if live_ship(target) { target } else { read::<usize>(target + OFF_NODE_OWNER) };
+    live_ship(ship).then_some(ship)
+}
+
+/// v1.38.33: `body` is in the game's body array now. MISSILES is up to 0.1 s old: a missile that exploded since is
+/// freed memory that still looks alive, and linking a ship to it froze the game (26/12 21:19 log, endless loop in
+/// RemoveNodeLink 0x140194fb0). Checked before a body goes into a link.
+pub(crate) unsafe fn in_level(body: usize) -> bool {
+    let count = (read::<u32>(BODY_COUNT) as usize).min(MAX_BODIES);
+    plausible(body) && (0..count).any(|i| read::<usize>(BODIES + i * 8) == body) && read::<i32>(body + OFF_STATE) != 0
+}
+
+/// `body` is a live missile.
+pub(crate) unsafe fn is_missile(body: usize) -> bool {
+    if !plausible(body) || read::<i32>(body + OFF_STATE) == 0 {
+        return false;
+    }
+    let stats: StatsFn = std::mem::transmute(STATS_LOOKUP);
+    let record = stats(read::<i32>(body + OFF_BODY_STATS_ID));
+    !record.is_null() && {
+        let category = read::<u32>(record as usize + OFF_STATS_CATEGORY);
+        category == CATEGORY_TACTICAL_MISSILE || category == CATEGORY_STRATEGIC_MISSILE
+    }
+}
+
+/// `body` is a live missile whose target is `ship` or one of its parts. An interceptor chasing the ship's own missile
+/// (owner = the ship) does not follow the ship.
+pub(crate) unsafe fn follows(body: usize, ship: usize) -> bool {
+    if !is_missile(body) {
+        return false;
+    }
+    let target = read::<usize>(body + OFF_BODY_TARGET);
+    target_ship(target) == Some(ship) && (target == ship || !is_missile(target))
+}
+
+/// `body` (a live missile) follows a friendly ship (side > 0, the player's included).
+pub(crate) unsafe fn follows_friend(body: usize) -> bool {
+    target_ship(read::<usize>(body + OFF_BODY_TARGET)).is_some_and(|s| read::<f32>(s + OFF_SIDE) > 0.0 && follows(body, s))
+}
+
+/// Missiles whose target link is `ship` or one of its parts, stopping at `limit`. Read afresh: the launch function
+/// (0x14002ff60) sets the link (+0x490, node +0x498) at once, so a launch made earlier in the same tick counts. A
+/// missile still in its rack has no target, one that lost its lock neither.
+unsafe fn following(ship: usize, limit: u32) -> u32 {
+    let count = read::<u32>(BODY_COUNT) as usize;
+    let mut n = 0;
+    for index in 0..count.min(MAX_BODIES) {
+        let body: usize = read(BODIES + index * 8);
+        if !plausible(body) || read::<i32>(body + OFF_STATE) == 0 {
+            continue;
+        }
+        let target = read::<usize>(body + OFF_BODY_TARGET);
+        if !plausible(target) {
+            continue;
+        }
+        if follows(body, ship) {
+            n += 1;
+            if n >= limit {
+                break;
+            }
+        }
+    }
+    n
+}
+
+/// Every tick of an enemy ship, before its launch check: no launch at an allied AI ship already followed by PER_ALLY
+/// missiles (cooldown held, as in `tick`). The player's ship (AI flag 0) has no limit.
+pub unsafe fn cap_tick(ship: usize, now: f64) {
+    let limit = PER_ALLY.load(Ordering::Relaxed);
+    if limit == 0 || !now.is_finite() || !live_ship(ship) || !(read::<f32>(ship + OFF_SIDE) < 0.0) {
+        return;
+    }
+    let cd = read::<f32>(ship + OFF_LAUNCH_CD);
+    if cd.is_finite() && cd >= HOLD {
+        return; // no launch in this tick anyway
+    }
+    let Some(target) = target_ship(read::<usize>(ship + OFF_TARGET)) else { return };
+    if !(read::<f32>(target + OFF_SIDE) > 0.0) || read::<u8>(target + OFF_AI_FLAG) == 0 {
+        return;
+    }
+    if following(target, limit) < limit {
+        return;
+    }
+    ((ship + OFF_LAUNCH_CD) as *mut f32).write_unaligned(HOLD);
+    if DEBUG_LOG.load(Ordering::Relaxed) {
+        if let Ok(mut g) = CAP_LOGGED.try_lock() {
+            let m = g.get_or_insert_with(HashMap::new);
+            if m.len() > 64 {
+                m.clear();
+            }
+            let last = m.get(&ship).copied().unwrap_or(f64::NEG_INFINITY);
+            if !(now >= last && now - last < CAP_LOG_GAP) {
+                m.insert(ship, now);
+                log::info!("hf_elite_pilots: CAP {ship:#x} t {now:.2}: ally {target:#x} already followed by {limit} missiles: held");
+            }
         }
     }
 }

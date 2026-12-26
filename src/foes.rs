@@ -99,7 +99,7 @@ pub(crate) unsafe fn calibre(part: usize) -> Option<i32> {
 
 /// The calibre keys of the ship's guns (both gun groups, as lib.rs guns_ready), the first gun's OID, and how many
 /// guns are rocket launchers out of how many.
-unsafe fn guns(ship: usize) -> (Vec<i32>, String, u32, u32) {
+pub(crate) unsafe fn guns(ship: usize) -> (Vec<i32>, String, u32, u32) {
     let mut keys: Vec<i32> = Vec::new();
     let mut first = String::new();
     let (mut rockets, mut total) = (0u32, 0u32);

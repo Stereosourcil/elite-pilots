@@ -1,4 +1,4 @@
-Elite Pilots (hf_elite_pilots) 1.38.18 - comportements des alliés IA pour HighFleet (Steam 1.163)
+Elite Pilots (hf_elite_pilots) 1.38.43 - comportements des alliés IA pour HighFleet (Steam 1.163)
 ==========================================================================
 
 Nécessite hf_ally (sans lui il n'y a pas d'alliés en combat) ; ne touche pas
@@ -533,6 +533,9 @@ behavior.json :
   missile_max_speed_x (défaut 100, 1.9.0) : jamais de lancement de missile
                           tant que l'allié va plus vite que ça à l'horizontale
                           (u/s, dans un sens ou dans l'autre) ; 0 = pas de limite.
+  missile_max_below       (défaut 45, 1.38.40) : jamais de lancement de missile sur une
+                          cible à plus de tant de degrés en dessous de l'allié ;
+                          0 = pas de limite.
   Étiquettes 1.5 dans la ligne de l'allié : MWIDE + / -, MKEEP, MBEND,
                           FLARES lancées/restantes, RELOAD pleins/proches, HOLDFIRE.
   1.5.1 / 1.6 (anticipate_shots et sprint, sans réglage nouveau) : d'après tes
@@ -2078,9 +2081,32 @@ behavior.json :
                           pour cible un ennemi qui n'a que des canons du plus petit
                           calibre (37 mm, MDL_CANNON_30_6), tant qu'il reste un autre
                           ennemi. Il esquive quand même ses obus.
+  ai_player_durability    true/false (défaut true, 1.38.24) : tous les vaisseaux IA,
+                          alliés et ennemis, encaissent comme le tien (dégâts x 0,6,
+                          chaleur des explosions x 0,5, selon la difficulté).
+                          ally_damage_taken s'y ajoute : le laisser à 1.
+  ally_gap_seconds        secondes (défaut 0.5, 1.38.27) entre deux alliés qui
+                          entrent en combat, au lieu des 3 s de hf_ally. Changé
+                          en mémoire, son fichier reste intact. 3 = hf_ally.
   ally_chevron            true/false (défaut true, 1.38.18) : un petit chevron fin
                           sous chaque vaisseau ami remplace l'étoile du jeu
                           (recolorée par hf_ally). false = l'étoile revient.
+  ally_aim_lines          true/false (défaut false, 1.38.23) : false = les lignes de
+                          visée que le jeu trace avant un tir sont cachées sur les
+                          vaisseaux amis ; celles des ennemis restent. true = le jeu.
+  missile_cross           true/false (défaut true, 1.38.41) : quand sa ligne et
+                          celle du missile se croisent, l'allié accélère à fond
+                          en travers au lieu de garder sa vitesse.
+  slow_ally_distance      (défaut 600, 1.38.43) : distance que les alliés Standard
+                          trop lourds pour esquiver les obus gardent avec les
+                          ennemis, sans dépasser la portée de leurs canons.
+                          0 = comme avant.
+  missile_flee            true/false (défaut true, 1.38.39) : quand il ne peut
+                          pas couper la route du missile, l'allié fuit à
+                          l'opposé avec une traînée de flares.
+  missile_dip             true/false (défaut true, 1.38.35) : face à un missile
+                          seul, l'allié descend un peu, puis remonte franchement
+                          2 s avant son arrivée.
   missile_beam            true/false (défaut true, 1.14.3) : true = les alliés
                           esquivent un missile à ta façon (MBEAM : de travers à la
                           ligne du missile dès 3 s avant l'impact). false = les
@@ -2091,13 +2117,36 @@ behavior.json :
                           plaque comme pièce la plus haute).
   heavy_calibre_key       nombre (défaut 25, 1.15.0) : clé de calibre du jeu des
                           canons de 180 mm. Un ennemi qui en porte est tenu à
-                          800 u, sans UNDER ni OVER près de lui. 0 = règle
-                          coupée.
-  big_guns_big_targets    true/false (défaut true, 1.16.0) : les canons de cette
-                          clé (180 mm) d'un allié ne tirent que sur les gros
-                          ennemis (BIGGUN).
-  big_gun_min_share       0 à 1 (défaut 0.7, 1.16.0) : « gros » = au moins cette
-                          part du nombre de pièces du plus gros ennemi en vie.
+                          800 u, sans UNDER ni OVER près de lui. Depuis la
+                          1.38.20, un allié Standard tient vraiment cette
+                          distance (HEAVYHOLD) et ne fonce plus dessus (STRIKE).
+                          0 = règle coupée.
+  big_guns_big_targets    true/false (défaut true, refait en 1.38.22) : un allié
+                          qui a un canon de cette clé (180 mm) en état vise
+                          l'ennemi qui a le plus de pièces, avec tous ses
+                          canons. Si un ennemi est à moins de 450 u, il vise le
+                          plus proche, jusqu'à ce qu'il soit à plus de 550 u.
+                          false = le plus proche, comme les autres alliés.
+  light_bombers           true/false (défaut true, 1.38.25) : un allié qui a des
+                          bombes et aucun canon au-dessus de 37 mm vise l'ennemi
+                          qui a le plus de plaques de blindage (sinon le plus
+                          gros), ceux posés au sol d'abord, et quitte le combat
+                          une fois ses bombes parties.
+  light_guns_vs_missiles  true/false (défaut true, 1.38.30) : quand un missile
+                          suit un allié, ses 37 mm gardent leurs obus, puis
+                          tirent dessus en petites rafales une fois proche.
+  light_gun_missile_distance  distance de tir (défaut 500), plus la taille du
+                          vaisseau.
+  light_gun_missile_burst obus par rafale et par canon (défaut 8, sur 50).
+  light_gun_far_distance  distance de tir sur les missiles des autres (défaut
+                          1200, 1.38.34) quand aucun missile ne suit l'allié
+                          et qu'il n'a que des 37 mm. 0 = pas de tir lointain.
+  light_gun_far_burst     obus par rafale et par canon à cette distance
+                          (défaut 20). 16 obus restent dans chaque chargeur.
+  guns_own_missiles       true/false (défaut true, 1.38.30) : un allié ne tire
+                          pas sur un missile qui ne le suit pas, sauf s'il n'a
+                          que des 37 mm et si aucun ami n'est dans la ligne de
+                          tir (1.38.31).
   sprint_own_missiles     true/false (défaut true, 1.16.0) : un allié ne lance
                           ses Sprint que sur un missile qui le poursuit
                           (SPRINTHOLD).
@@ -2898,3 +2947,208 @@ Résultat 1.26.2 (log 15/12 17:11, 30 combats, même comportement que 1.26.1) : 
   - L'appel qui la dessine (0x14029e044) dessine à la place un petit chevron fin, cyan éteint à
     70 %, 22 px sous le centre du vaisseau. Mêmes cas que l'étoile : vaisseau ami, pas en zoom lointain.
   - Réglage ally_chevron (true). false = l'étoile revient. Ligne CHEVRON au démarrage.
+
+1.38.19 (21/12) - Chevron plus épais
+  - Demande : « le chevron devrait être un peu plus épais ». Trait de 2,5 px (1,6 avant), à
+    l'échelle du sprite.
+
+1.38.20 (24/12) - Standard tient ses distances face au 180 mm
+  - Demande : une vraie distance de sécurité contre les gros calibres, 180 mm seulement (pas le 130).
+    Avant, la poussée CLOSE ne valait qu'environ 1,5 sur 6 à 600 u, et STRIKE l'ignorait.
+  - STRIKE : jamais sur un ennemi équipé de 180 mm, ni sur un ennemi à moins de 800 u de lui
+    (raison "heavy" dans STRIKEWHY).
+  - HEAVYHOLD : poussée jusqu'à 6 dès 800 u, pleine à 500 u, calculée 1,5 s à l'avance pour freiner
+    avant. La route du jeu perd peu à peu sa part vers cet ennemi entre 1200 et 800 u. ISOLATED est
+    coupé pendant ce temps. Un allié à courte portée tient 85 % de sa portée, pour pouvoir tirer.
+  - Artillerie inchangée. Pendant un repli, rien ne change. Tag HEAVYHOLD.
+
+1.38.21 (24/12) - Le 180 mm tire même sans gros vaisseau
+  - Demande : le 180 mm vise les gros vaisseaux, mais ne doit pas se retenir quand il n'y en a pas.
+    Avant, « gros » se mesurait seulement par rapport au plus gros ennemi : log du 22/12 20:58, cible
+    de 90 pièces retenue parce que le plus gros en avait 158.
+  - La retenue ne joue que si un ennemi en vie a au moins 180 pièces (big_gun_big_parts). Logs du
+    12 au 24/12 : petits de 40 à 179 pièces, gros de 200 à 358, rien entre les deux.
+  - Ligne BIGGUN : "fire (no big enemy)" dans ce cas.
+
+1.38.22 (24/12) - Un allié avec du 180 mm vise le plus gros ennemi
+  - Demande : « si le vaisseau a le gros calibre, qu'il concentre ses tirs seulement sur la cible la
+    plus grosse ». Remplace BIGGUN (1.16.0 et 1.38.21), qui retenait le tir : le 180 mm n'est plus
+    jamais retenu à cause de la taille de la cible.
+  - Cible = l'ennemi qui a le plus de pièces ; elle ne change que si un autre a au moins 15 % de
+    pièces en plus. Les autres canons du vaisseau suivent (une seule cible par vaisseau).
+  - Exception : un ennemi à moins de 450 u, il vise le plus proche, puis revient au plus gros quand
+    plus aucun n'est à moins de 550 u. Sans 180 mm en état : le plus proche, comme les autres.
+  - Réglages big_gun_min_share et big_gun_big_parts retirés. Lignes TARGET "180 mm guns, biggest" /
+    "180 mm guns, near".
+
+1.38.23 (24/12) - Plus de lignes de visée sur les alliés
+  - Demande : « enlève les lignes de visée pour l'allié ». Le jeu trace une ligne depuis chaque canon
+    IA sur le point de tirer, dans les deux camps ; elle n'est plus dessinée pour les vaisseaux amis.
+  - Celles des ennemis et leur alarme restent (enemy_laser_warning de QoL à false couperait les deux camps).
+  - Réglage ally_aim_lines (false). Ligne AIMLINES au démarrage.
+
+1.38.24 (25/12) - Les IA encaissent comme le joueur
+  - Demande : « il faut que tous les IA (allié et ennemi) aient la même durabilité que le joueur ».
+  - Le jeu ménage ton vaisseau à deux endroits : dégâts reçus x 0,6 et chaleur laissée par les
+    explosions x 0,5 (incendies, moteurs bloqués). Les deux valent maintenant pour tous les vaisseaux.
+  - Les conditions de difficulté du jeu restent : là où tu n'as pas ce bonus, les IA non plus.
+  - Réglage ai_player_durability (true). Ligne DURABILITY au démarrage. Les taux d'échec et de pièces
+    perdues ne se comparent plus à ceux des versions d'avant.
+
+1.38.25 (26/12) - Les bombardiers légers visent le blindage, larguent et partent
+  - Demande : « s'il possède des bombes et pas plus que le calibre 37 mm, qu'une fois les bombes
+    larguées, ils battent en retraite » et « qu'il focus la cible ayant le plus d'armure, sinon le
+    plus gros ».
+  - Cible : hf_ally ne largue que sur un ennemi posé, donc ceux-là d'abord ; à défaut ceux en vol.
+    Une cible posée est gardée jusqu'à sa destruction ou son décollage.
+  - Départ : plus aucune bombe (larguée ou détruite), une fois la remontée de hf_ally terminée.
+  - Réglage light_bombers (true). Lignes BOMBERS au démarrage, TARGET "light bomber" et LEAVING.
+
+1.38.26 (26/12) - Plus de demi-tour après un écart brusque
+  - Correction du log de 17:41 (combat 16 à +32,2 s) : « Pourquoi fait il demi tour à ce moment ? »
+    L'écart brusque (MJINK) envoyait l'allié vers le bas ; il s'arrêtait avant l'arrivée du missile,
+    et l'esquive de base (MBEAM) reprenait son ancien côté, vers le haut. Allié détruit.
+  - L'esquive de base garde maintenant le côté de l'écart tant que le même missile arrive, droit en
+    travers. Le bord de l'arène et le sol restent prioritaires. Ligne MJINK end.
+
+1.38.27 (26/12) - Le second allié arrive plus vite
+  - Demande : le délai entre deux alliés est beaucoup trop long. hf_ally attend 3 s, sans réglage ;
+    c'est maintenant 0,5 s. Le délai avant le premier reste ally_delay_seconds dans ally.json.
+  - Une seule valeur de hf_ally est remplacée, en mémoire, après vérification ; son fichier reste
+    intact. Si une autre version de hf_ally ne correspond pas, ses 3 s restent.
+  - Réglage ally_gap_seconds (0.5). Ligne ALLYGAP quelques secondes après le démarrage.
+
+1.38.28 (26/12) - Le son des turbines ne tourne plus en boucle
+  - Demande : « le bruit n'est pas constant, ça fait une boucle périodique bizarre ».
+  - Le jeu n'a que 4 voix pour les turbines et 4 pour les moteurs, tous vaisseaux confondus. À partir
+    de 5 vaisseaux, il coupe la plus ancienne pour chaque nouvelle demande, et tous redemandent sans fin.
+  - Les vaisseaux des joueurs gardent maintenant leur son ; les autres voix vont aux vaisseaux qu'on
+    entend le plus. Correction écrite d'abord dans hf_coop, déplacée ici. Pas encore testée en jeu.
+  - Réglage engine_sound_fix (true). Lignes ENGINESOUND au démarrage et au premier combat à plus de
+    4 vaisseaux.
+
+1.38.29 (26/12) - Pas de demi-tour entre deux missiles, et des flares
+  - Correction du log de 19:39 (combat 2 à +10,6 s) : « c'était trop tard pour faire demi-tour,
+    fallait continuer avec des flares ». Le 1er missile passait derrière ; pour le 2e, à 1,4 s,
+    l'allié a freiné et fait demi-tour (166 à 96 u/s), puis a été touché.
+  - À moins de 2 s de l'impact, un allié lancé garde son sens quand il passe au missile suivant.
+    Il continue aussi tout droit quand le missile passe derrière lui, assez loin.
+  - Un missile parti après une salve de flares a droit à la sienne. Dans la dernière 1,5 s, les
+    flares ne partent que si l'allié fuit avec le missile derrière lui.
+  - Lignes MBEAM "salvo, too late to turn" et FLAREVOLLEY "late".
+
+1.38.30 (26/12) - Les 37 mm des alliés gardés pour les missiles
+  - Demande : les 37 mm gardent leur chargeur quand un missile approche, puis tirent de petites
+    rafales dessus une fois proche. Le jeu vidait les 50 obus en 1,5 s, puis 20 s de recharge.
+  - Les 37 mm se taisent dès qu'un missile suit l'allié à moins de 2500 u, puis tirent par 8 obus
+    à partir de 500 u. Si l'allié n'a que des 37 mm, il vise le missile dès 900 u.
+  - Les alliés ne tirent plus sur les missiles qui ne les suivent pas, quel que soit le canon.
+  - La correction de visée apprise sur un vaisseau n'est plus appliquée aux missiles.
+  - Réglages light_guns_vs_missiles, light_gun_missile_distance, light_gun_missile_burst et
+    guns_own_missiles. Lignes MGUN.
+
+1.38.31 (26/12) - Les 37 mm tirent aussi sur les missiles des autres
+  - Demande : « on peut accepter que le 37mm tire sur le missile même s'il n'est pas pour lui. À
+    condition que l'allié ne soit pas dans la ligne de mire ».
+  - Un allié qui n'a que des 37 mm tire ses petites rafales sur tout missile proche ; ceux qui le
+    suivent passent en premier. Avec de plus gros canons, non : le jeu les tourne tous ensemble.
+  - Les 37 mm ne tirent pas sur un missile si le joueur ou un allié est dans la ligne de tir,
+    devant ou derrière le missile. Ligne MGUN "blocked by a friend".
+
+1.38.32 (26/12) - Les 37 mm voient enfin les missiles
+  - Remarque : « j'ai pas vu l'allié tirer avec ces 37mm ». La règle des 1.38.30 et 1.38.31 ne
+    gardait que les missiles marqués ennemis, or le jeu ne met pas cette marque sur les missiles :
+    elle n'en voyait aucun, et empêchait même de tirer sur ceux des autres.
+  - Un missile ennemi est maintenant celui qui suit, ou suivait il y a moins de 2 s, un vaisseau ami.
+
+1.38.33 (26/12) - Jeu figé par la règle des 37 mm
+  - Le jeu se figeait quand un allié au 37 mm visait un missile qui venait d'exploser : la liste des
+    missiles date d'au plus 0,1 s, et le jeu avait déjà effacé celui-là.
+  - Un missile n'est maintenant visé que s'il est encore dans la liste du jeu à cet instant.
+
+1.38.34 (26/12) - Tir lointain des 37 mm sur les missiles
+  - Demande : « si aucun missile n'est sur lui, qu'il puisse se permettre de tirer sur des missiles
+    assez loin avec un plus grand burst ».
+  - Un allié qui n'a que des 37 mm et qu'aucun missile ne suit tire sur ceux des autres dès 1200 u,
+    par rafales de 20 obus. Il garde 16 obus par canon, et rien ne part si un ami est dans la ligne.
+  - Réglages light_gun_far_distance et light_gun_far_burst.
+
+1.38.35 (26/12) - Plonger un peu, puis remonter franchement devant un missile
+  - Correction (21:41, combat 3) : « Esquive sans flaire facile, en faisant un petit coup vers le
+    haut ». L'allié plongeait vers le sol et la remontée venait trop tard.
+  - UPTURN : s'il plonge et que le sol va l'arrêter avant que le missile passe, il remonte tout de
+    suite avec un petit boost, moteurs sous 200°, sans flares pour ce missile.
+  - DIP : « j'aime en général plonger légèrement en bas pour préparer le coup vers le haut ». Face à
+    un missile seul, il descend à environ 95 u/s, puis remonte 2 s avant l'arrivée. Pas de plongée
+    près du sol, avec un ennemi dessous, un tir ou un autre missile qui arrive.
+  - Mesuré sur 45 logs : plongée puis remontée, touché 8 à 10 % ; toutes esquives, 16 à 19 %.
+  - Réglage missile_dip. Lignes DIP et UPTURN dans le log.
+
+1.38.36 (26/12) - 37 mm : tirer aussi sur le missile qui vise le joueur
+  - Correction (21:58, combat 1) : « J'aurais voulu qu'il tir avec ces 37mm sur ce missile qui arrive
+    vers moi là ». Au loin, chaque canon gardait 16 obus ; en début de combat il n'en avait que 7 à
+    16, donc il ne tirait pas.
+  - Contre un missile qui suit le joueur ou un allié, il tire dès 8 obus chargés et en garde 2.
+  - Contre les autres missiles éloignés, la réserve de 16 obus reste.
+  - Log : chaque ligne MGUN dit pourquoi les canons n'ont pas tiré.
+
+1.38.37 (26/12) - 37 mm : les canons bien pointés tirent aussi de près
+  - « Il a plusieurs canons qui couvrent tous les angles mort » : c'était juste, la coque n'y était
+    pour rien. Le mod mesurait la visée depuis le centre du vaisseau, le jeu depuis chaque canon.
+  - De près, un canon bien pointé passait donc pour mal pointé, surtout vers le haut ou le bas.
+  - La visée est maintenant mesurée depuis chaque canon, comme dans le jeu.
+
+1.38.38 (26/12) - Rester à l'équerre du missile, avec une traînée de flares
+  - Correction (22:29, combat 2) : « le mieux dans cette situation est d'aller dans cette direction
+    en laissant une queue de flare pour que le missile soit laché ». En gardant sa ligne, l'allié
+    avait glissé peu à peu vers le missile, et il a été détruit.
+  - Si sa ligne va vers le missile de plus de 30° et qu'il reste au moins 2 s, il se remet à
+    l'équerre, un peu en fuite.
+  - Flares : une toutes les 0,25 s à partir de 3 s avant le missile, au lieu d'un paquet. S'il reste
+    moins de 2,25 s, le paquet part comme avant.
+  - Log : lignes MBEAM square, « tail » sur FLAREVOLLEY, et l'état des 37 mm qui ne tirent pas.
+
+1.38.39 (26/12) - Fuir à l'opposé du missile quand il ne peut pas le couper
+  - « J'esquive en travers les missiles quand je peux. Mais si [...] la situation n'est pas favorable je
+    préfère partir dans la direction la plus opposée possible en laissant une petite trainée de
+    flare ».
+  - FLEE : l'allié part à l'opposé des missiles qui le suivent quand les deux côtés sont bloqués,
+    quand traverser le mènerait vers un autre missile, ou quand il n'a plus le temps de traverser
+    et s'éloigne déjà. Avec la traînée de flares de la 1.38.38.
+  - Pas s'il traverse déjà vite, s'il avance vers le missile, ou à moins de 1,2 s.
+  - Mesuré sur 45 logs, un seul missile difficile à couper : le joueur est touché 6 % du temps en
+    fuyant, 15 % quand il ne fait ni l'un ni l'autre.
+  - Réglage missile_flee. Lignes FLEE dans le log.
+
+1.38.40 (26/12) - Pas de missile vers une cible trop en dessous
+  - « Ces missiles stockés sont pointés vers le haut, donc s'il lance un missile vers un ennemi qui
+    est en dessous de lui, il y a des risques ». Confirmé dans le log de 18:44 : le missile est
+    revenu sur l'allié qui l'avait tiré, -24 % et un incendie.
+  - L'allié garde son missile tant que sa cible est à plus de 45° vers le bas, et le tire dès que
+    l'angle redevient bon.
+  - Réglage missile_max_below. Ligne MSAVE « deg below: missile held » dans le log.
+
+1.38.41 (26/12) - Accélérer quand sa ligne croise celle du missile
+  - « Le pire c'est qu'il s'est pris un missile qui était laché en ligne droite ». L'allié gardait sa
+    ligne et sa vitesse, et les deux trajectoires se croisaient exactement.
+  - CROSS : à moins de 1,5 s d'un missile, si les deux lignes passent à moins de 80 u l'une de
+    l'autre, il accélère à fond en travers, du côté où il va déjà, avec le boost si ses moteurs le
+    permettent. Si ce côté est bloqué (mur, sol, ennemi), il freine à fond.
+  - Mesuré sur 45 logs dans ce cas : touché 56 % du temps en gardant sa vitesse, 11 à 12 % en
+    accélérant fort, pour le joueur comme pour les alliés.
+  - Réglage missile_cross. Lignes CROSS dans le log.
+
+1.38.42 (26/12) - 37 mm sans délai contre les missiles, plus de freinage à tort
+  - Le jeu fait attendre 1,5 s aux canons de l'IA entre l'ordre de tir et le premier obus, mais pas à
+    ceux du joueur. Les 37 mm des alliés n'attendent plus quand ils tirent sur un missile.
+  - CROSS : l'allié ne freine plus pour un ennemi encore loin, seulement si sa route passe à moins de
+    200 u de lui. Le mur, le sol et le plafond comptent comme avant.
+
+1.38.43 (26/12) - Les alliés lourds gardent leurs distances
+  - Mesuré sur 14 logs : les alliés légers poussent autant que le joueur, mais les lourds ne peuvent
+    pas esquiver un obus, même avec le boost. À moins de 600 u du tireur, 33 à 59 % des obus proches
+    les touchent ; entre 600 et 800 u, 15 %, comme les légers.
+  - Le mod reconnaît un lourd à son accélération réelle, après une dizaine de secondes de combat. Il
+    reste alors à 600 u ou plus de chaque ennemi et ne fait plus de passe au contact.
+  - Le recul se fait sans boost. Les esquives, la retraite et les alliés légers ne changent pas.
+  - Réglage slow_ally_distance (0 = comme avant). Lignes SLOW dans le log.

@@ -28,7 +28,8 @@ const DRAW_LINE: usize = 0x1_4024_8ba0;
 const APEX_BELOW: f32 = 22.0;
 const HALF_WIDTH: f32 = 7.0;
 const ARM_DROP: f32 = 4.5;
-const LINE_WIDTH: f32 = 1.6;
+/// v1.38.19: 1.6 -> 2.5 (Stereosourcil: "un peu plus épais").
+const LINE_WIDTH: f32 = 2.5;
 /// Muted cyan, about 70 % opaque (the mockup's colour).
 const COLOR: u32 = 0xb878_c8d7;
 

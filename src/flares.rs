@@ -62,6 +62,11 @@ pub unsafe fn check() -> Result<(), String> {
 /// Tries every flare launcher of `ship` once (each fires only if its own rate and ammunition allow). Returns
 /// (launchers tried, flares fired, flares left).
 pub unsafe fn release(ship: usize) -> (u32, u32, f32) {
+    release_up_to(ship, u32::MAX)
+}
+
+/// v1.38.38: the same, at most `most` flares.
+pub unsafe fn release_up_to(ship: usize, most: u32) -> (u32, u32, f32) {
     if !enabled() || !plausible(ship) {
         return (0, 0, 0.0);
     }
@@ -85,7 +90,7 @@ pub unsafe fn release(ship: usize) -> (u32, u32, f32) {
             continue;
         }
         tried += 1;
-        if release(launcher) != 0 {
+        if fired < most && release(launcher) != 0 {
             fired += 1;
         }
         let after = std::ptr::read_unaligned((launcher + OFF_LAUNCHER_LEFT) as *const f32);
@@ -103,6 +108,12 @@ pub unsafe fn release(ship: usize) -> (u32, u32, f32) {
 /// whose creature-update hook calls the same release routine): the rate timer +0x86c is held at HOLD_RATE, the gate
 /// the routine checks. Data only, no hook; hf_ai and its settings are untouched. Returns the launchers held.
 pub unsafe fn hold(ship: usize) -> u32 {
+    hold_for(ship, HOLD_RATE)
+}
+
+/// v1.38.38: the same for `seconds` (at most HOLD_RATE): the launchers can fire again right after them.
+pub unsafe fn hold_for(ship: usize, seconds: f32) -> u32 {
+    let rate = if seconds.is_finite() { seconds.clamp(0.0, HOLD_RATE) } else { HOLD_RATE };
     if !enabled() || !plausible(ship) {
         return 0;
     }
@@ -119,8 +130,8 @@ pub unsafe fn hold(ship: usize) -> u32 {
         }
         let p = (launcher + OFF_LAUNCHER_RATE) as *mut f32;
         let t = std::ptr::read_unaligned(p);
-        if !(t.is_finite() && t >= HOLD_RATE) {
-            std::ptr::write_unaligned(p, HOLD_RATE);
+        if !(t.is_finite() && t >= rate) {
+            std::ptr::write_unaligned(p, rate);
         }
         held += 1;
     }

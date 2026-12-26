@@ -11,7 +11,7 @@
 //! vectors. We hook that store, so the whole stock steering is built around our distance, and hf_ai still applies its
 //! dodges/missile evasion afterwards at its own site (0x140064a8d).
 //! Sites used by hf_ai (0x64a8d, 0x65744) and hf_ally (0x64a96, 0x64f58, 0x65734, 0x65750, ClickFunc and
-//! SomethingInputTask entries, pre-combat seams) are not touched.
+//! SomethingInputTask entries, pre-combat seams) are not touched. One value of the loaded hf_ally is (allygap.rs).
 
 mod precombat;
 mod boost;
@@ -23,6 +23,9 @@ mod fastthrust;
 mod flares;
 mod refill;
 mod overlay;
+mod aimlines;
+mod allygap;
+mod enginesound;
 mod chevron;
 mod evade;
 mod player;
@@ -31,10 +34,14 @@ mod missiles;
 mod stock_reload;
 mod foes;
 mod biggun;
+mod bombers;
+mod slow;
+mod missilegun;
 mod sprinthold;
 mod autopilot;
 mod speed;
 mod damage;
+mod durability;
 mod mirror;
 mod target;
 mod aimfix;
@@ -189,13 +196,33 @@ unsafe extern "C" fn on_steer(creature: usize) {
     {
         log::error!("hf_elite_pilots: a panic was caught in the missile rule and ignored");
     }
-    // v1.16.0: big guns for big targets; interceptors only at our own chasers (both checked later in this AiShipTick)
+    // v1.38.24: missiles in flight at one ally (enemy ships' launches)
+    if catch_unwind(AssertUnwindSafe(|| missiles::cap_tick(creature, read::<f64>(CLOCK)))).is_err()
+        && !LOGGED_PANIC.swap(true, Ordering::Relaxed)
+    {
+        log::error!("hf_elite_pilots: a panic was caught in the missile cap and ignored");
+    }
+    // v1.38.22: ships with 180 mm guns target the biggest enemy; v1.16.0: interceptors only at our own chasers (both checked later in this AiShipTick)
     if biggun::enabled()
         && allied_ai(creature)
         && catch_unwind(AssertUnwindSafe(|| biggun::tick(creature, read::<f64>(CLOCK)))).is_err()
         && !LOGGED_PANIC.swap(true, Ordering::Relaxed)
     {
         log::error!("hf_elite_pilots: a panic was caught in the big gun rule and ignored");
+    }
+    // v1.38.25: light bombers target the most armoured enemy and leave once their bombs are gone
+    if bombers::enabled()
+        && catch_unwind(AssertUnwindSafe(|| bombers::tick(creature, read::<f64>(CLOCK)))).is_err()
+        && !LOGGED_PANIC.swap(true, Ordering::Relaxed)
+    {
+        log::error!("hf_elite_pilots: a panic was caught in the bomber rule and ignored");
+    }
+    // v1.38.30: 37 mm kept for the missiles following the ship; no gun at the others (after firecontrol's holds)
+    if missilegun::enabled()
+        && catch_unwind(AssertUnwindSafe(|| missilegun::tick(creature, read::<f64>(CLOCK)))).is_err()
+        && !LOGGED_PANIC.swap(true, Ordering::Relaxed)
+    {
+        log::error!("hf_elite_pilots: a panic was caught in the missile gun rule and ignored");
     }
     if sprinthold::enabled()
         && allied_ai(creature)
@@ -373,17 +400,38 @@ unsafe extern "C" fn init() -> bool {
     STANDARD_MIN_STANDOFF.store(min_standoff.to_bits(), Ordering::Relaxed);
     log::info!("hf_elite_pilots: STANDOFF Standard allies' minimum stand-off {min_standoff:.0} (0 = stock)");
     MISSILE_BEAM.store(config.missile_beam, Ordering::Relaxed);
+    MISSILE_DIP.store(config.missile_dip, Ordering::Relaxed);
+    MISSILE_FLEE.store(config.missile_flee, Ordering::Relaxed);
+    slow::configure(config.slow_ally_distance);
+    log::info!("hf_elite_pilots: SLOW allies too slow to dodge keep {:.0} u from the enemies (0 = off)", slow::distance());
+    MISSILE_CROSS.store(config.missile_cross, Ordering::Relaxed);
+    log::info!("hf_elite_pilots: CROSS full power across when the ship's path meets the missile's: {}", config.missile_cross);
+    log::info!("hf_elite_pilots: FLEE away from the missiles when there is no good way across: {}", config.missile_flee);
+    log::info!("hf_elite_pilots: DIP light dive before a missile, then up: {}", config.missile_dip);
     target::configure(config.target_nearest, config.ally_ignore_light);
     OVER_TOP_ARMOR_MAX.store(config.over_top_armor_max.to_bits(), Ordering::Relaxed);
     foes::configure(config.heavy_calibre_key);
-    let big_share = clamp(config.big_gun_min_share, 0.0, 1.0, 0.7);
-    biggun::configure(config.big_guns_big_targets, big_share);
+    biggun::configure(config.big_guns_big_targets);
     if config.big_guns_big_targets {
         log::info!(
-            "hf_elite_pilots: allies' guns with calibre key {} (180 mm) fire only at targets with >= {:.0} % of the biggest enemy's parts (BIGGUN)",
-            config.heavy_calibre_key,
-            big_share * 100.0
+            "hf_elite_pilots: allies with calibre key {} guns (180 mm) target the biggest enemy, the nearest one when an enemy is close",
+            config.heavy_calibre_key
         );
+    }
+    bombers::configure(config.light_bombers);
+    log::info!("hf_elite_pilots: BOMBERS allies with bombs and no gun above 37 mm target the most armoured enemy and leave once the bombs are gone: {}", config.light_bombers);
+    missilegun::configure(
+        config.light_guns_vs_missiles,
+        config.guns_own_missiles,
+        config.light_gun_missile_distance,
+        config.light_gun_missile_burst,
+        config.light_gun_far_distance,
+        config.light_gun_far_burst,
+    );
+    if missilegun::enabled() {
+        if let Err(e) = unsafe { missilegun::check() } {
+            log::error!("hf_elite_pilots: MGUN aim tested from the ship's centre: {e}");
+        }
     }
     sprinthold::configure(config.sprint_own_missiles);
     log::info!(
@@ -426,7 +474,9 @@ unsafe extern "C" fn init() -> bool {
     FLARE_DODGE_SPEED.store(clamp(config.flare_dodge_speed, 0.0, 1000.0, 100.0).to_bits(), Ordering::Relaxed);
     RELOAD_RULE.store(config.reload_keep_away, Ordering::Relaxed);
     firecontrol::configure_hold(config.hold_fire_friends);
+    missiles::configure_cap(config.enemy_missiles_per_ally);
     missiles::configure(config.missile_armor_min.min(1000), clamp(config.missile_max_speed_x, 0.0, 2000.0, 100.0));
+    missiles::configure_below(config.missile_max_below);
     boost::configure(config.dodge_boost, config.dodge_boost_seconds, config.dodge_boost_cooldown, config.dodge_boost_min_twr);
     // one (sprite, picture file) per profile, in profile id order (crate::ALL)
     precombat::configure(
@@ -526,6 +576,22 @@ unsafe extern "C" fn init() -> bool {
         Ok(false) => log::info!("hf_elite_pilots: ALLYDMG off (ally_damage_taken 1)"),
         Err(error) => log::warn!("hf_elite_pilots: ally damage factor not installed: {error}"),
     }
+    // v1.38.27: less time between two allies coming in. Separate and optional.
+    allygap::install(config.ally_gap_seconds);
+    // v1.38.28: the turbine and engine voices stay with the loudest ships. Separate and optional.
+    enginesound::configure(config.engine_sound_fix);
+    match enginesound::install() {
+        Ok(true) => log::info!("hf_elite_pilots: ENGINESOUND turbines and engines keep their sound with more than 4 ships (engine_sound_fix)"),
+        Ok(false) => log::info!("hf_elite_pilots: ENGINESOUND off (engine_sound_fix false)"),
+        Err(error) => log::warn!("hf_elite_pilots: engine sound fix not installed: {error}"),
+    }
+    // v1.38.24: every ship gets the player's durability. Separate and optional.
+    durability::configure(config.ai_player_durability);
+    match durability::install() {
+        Ok(true) => log::info!("hf_elite_pilots: DURABILITY every AI ship, allied or enemy, takes damage and blast heat like the player's (ai_player_durability)"),
+        Ok(false) => log::info!("hf_elite_pilots: DURABILITY off, only the player's ship is spared (ai_player_durability false)"),
+        Err(error) => log::warn!("hf_elite_pilots: player durability for AI ships not installed: {error}"),
+    }
     // v1.31.0: allies correct their aim between shots, and empty their magazines once on target. Separate and optional.
     aimfix::configure(config.aim_learning, config.aim_learning_max);
     SHELL_TAP.store(config.shell_tap, Ordering::Relaxed);
@@ -605,6 +671,13 @@ unsafe extern "C" fn init() -> bool {
         Ok(true) => log::info!("hf_elite_pilots: CHEVRON friendly ships marked by a chevron instead of the star (ally_chevron)"),
         Ok(false) => log::info!("hf_elite_pilots: CHEVRON off, the game's star stays (ally_chevron false)"),
         Err(error) => log::warn!("hf_elite_pilots: chevron not installed, the star stays: {error}"),
+    }
+    // v1.38.23: no pre-fire aim lines on friendly ships. Separate: a clash only leaves the lines.
+    aimlines::configure(config.ally_aim_lines);
+    match aimlines::install() {
+        Ok(true) => log::info!("hf_elite_pilots: AIMLINES pre-fire aim lines hidden on friendly ships (ally_aim_lines false)"),
+        Ok(false) => log::info!("hf_elite_pilots: AIMLINES off, friendly ships keep the game's aim lines (ally_aim_lines true)"),
+        Err(error) => log::warn!("hf_elite_pilots: friendly aim lines not hidden: {error}"),
     }
     true
 }

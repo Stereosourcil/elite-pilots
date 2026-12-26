@@ -92,6 +92,45 @@ pub(crate) const MBEAM_FOE_CLOSER: f32 = 50.0;
 /// side; recomputed each tick, it makes a curve that keeps the speed instead of a square brake.
 pub(crate) const MBEAM_CURVE_SPEED: f32 = 100.0;
 pub(crate) const MBEAM_CURVE_DEG: f32 = 60.0;
+/// v1.38.29 (same correction as FLARE_BEHIND_COS): a hold goes on although the missile's line has turned behind the
+/// ship (cosine MBEAM_BEHIND_COS from its velocity) while the two straight paths pass at least the ship's radius +
+/// MBEAM_BEHIND_MISS apart.
+pub(crate) const MBEAM_BEHIND_COS: f32 = 0.3;
+pub(crate) const MBEAM_BEHIND_MISS: f32 = 100.0;
+/// v1.38.38 (Stereosourcil's correction, 26/12 22:28 log combat 2 +15.5 s, A2: "le mieux dans cette situation est d'aller dans
+/// cette direction en laissant une queue de flare pour que le missile soit laché"): the hold follows the velocity, which
+/// drifted until it closed on the missile 49 degrees off square; hit 1.5 s later, destroyed. A held line closing by more
+/// than MBEAM_SQUARE_START (sine) with MBEAM_SQUARE_SECONDS left at least turns back square to the missile,
+/// MBEAM_SQUARE_AWAY degrees away from it (his course), until it closes by less than MBEAM_SQUARE_END. Only that case:
+/// in 45 logs a course closing a little was not hit more often.
+pub(crate) const MBEAM_SQUARE_START: f32 = 0.5;
+pub(crate) const MBEAM_SQUARE_END: f32 = 0.1;
+pub(crate) const MBEAM_SQUARE_SECONDS: f32 = 2.0;
+pub(crate) const MBEAM_SQUARE_AWAY: f32 = 5.0;
+/// Per ship: (the missile, last tick).
+pub(crate) static MBEAM_SQUARES: Mutex<Option<HashMap<usize, (usize, f64)>>> = Mutex::new(None);
+/// v1.38.39, FLEE (Stereosourcil, 26/12: "moi j'esquive en travers les missiles quand je peux. Mais si c'est compliqué à
+/// cause de la situation qui n'est pas favorable je préfère partir dans la direction la plus opposée possible en laissant
+/// une petite trainée de flare"). 45 logs, one missile, crossing under 80 u/s 2.5 s before it: the player was hit 6 %
+/// when flying away from it 1.5 s before (n 135), 15 % when neither crossing nor away, 9 % when crossing by then.
+/// Not crossing (under FLEE_ACROSS u/s) and not closing by more than FLEE_CLOSING u/s, from FLEE_SECONDS s at least,
+/// away from the locked missiles (nearer ones count more) when both sides are blocked, when the beam would fly at
+/// another missile (FLEE_OTHER_COS), or when the ship already flies away at FLEE_AWAY u/s and has no time left to gain
+/// FLEE_ACROSS (FLEE_ACCEL u/s per second) FLEE_MARGIN s before the missile. Its flares: the tail.
+pub(crate) const FLEE_ACROSS: f32 = 80.0;
+pub(crate) const FLEE_CLOSING: f32 = 30.0;
+pub(crate) const FLEE_SECONDS: f32 = 1.2;
+pub(crate) const FLEE_OTHER_COS: f32 = 0.64;
+pub(crate) const FLEE_AWAY: f32 = 60.0;
+pub(crate) const FLEE_ACCEL: f32 = 50.0;
+pub(crate) const FLEE_MARGIN: f32 = 1.0;
+/// Opposite missiles: under this length of their mean direction (1 = all from the same side) there is no way out.
+pub(crate) const FLEE_MEAN_MIN: f32 = 0.35;
+/// Degrees off the straight way out, tried in this order when it is blocked.
+pub(crate) const FLEE_TURNS: [f32; 5] = [0.0, 20.0, -20.0, 40.0, -40.0];
+pub(crate) static MISSILE_FLEE: AtomicBool = AtomicBool::new(true);
+/// Per ship: (the missile, last tick, start).
+pub(crate) static MBEAM_FLEES: Mutex<Option<HashMap<usize, (usize, f64, f64)>>> = Mutex::new(None);
 /// ship -> (missile body, side +1/-1, time, beam x, beam y): the side kept for one missile; v1.17.2: the beam's world
 /// direction is kept for the whole salvo
 pub(crate) static MBEAM_SIDES: Mutex<Option<HashMap<usize, (usize, f32, f64, f32, f32)>>> = Mutex::new(None);
@@ -211,11 +250,49 @@ pub(crate) const MWIDE_GAP_SECONDS: f64 = 1.0;
 /// v1.16.4: no flare once the soonest missile is closer than this (s): a decoy dropped beside the ship pulls the
 /// missile into it (01:33 log: A2 dropped 18 flares down to 1.0 s, the missile swung to them and hit, 90 -> 68 %).
 pub(crate) const FLARE_LATE_SECONDS: f32 = 1.5;
+/// v1.38.29 (Stereosourcil's correction, 26/12 19:39 log combat 2 +10.6 s, A1 at 166 u/s with one missile behind it and the
+/// next 0.5 s later: "c'était trop tard pour faire demi-tour, fallait continuer avec des flares"): inside
+/// FLARE_LATE_SECONDS the flares may still go, down to FLARE_BEHIND_LAST seconds, when the ship flies away from the
+/// soonest missile (FLARE_BEHIND_SPEED u/s, within acos(FLARE_BEHIND_COS)): they stay behind it, not beside it. With
+/// that missile this close the next one counts as not dodgeable.
+pub(crate) const FLARE_BEHIND_COS: f32 = 0.5;
+pub(crate) const FLARE_BEHIND_SPEED: f32 = 100.0;
+pub(crate) const FLARE_BEHIND_LAST: f32 = 0.4;
+/// v1.38.29: per ship, the missiles (body, time) that already had their volley. The volley of a first missile used to
+/// cover, by its end time, one launched after it (same log: 8 flares at 113.60 s, none for the missile that hit).
+pub(crate) static FLARE_COVERED: Mutex<Option<HashMap<usize, Vec<(usize, f64)>>>> = Mutex::new(None);
+pub(crate) const FLARE_COVERED_SECONDS: f64 = 10.0;
+
+fn flare_covered(creature: usize, now: f64) -> Vec<usize> {
+    let Ok(mut g) = FLARE_COVERED.try_lock() else { return Vec::new() };
+    let Some(v) = g.get_or_insert_with(HashMap::new).get_mut(&creature) else { return Vec::new() };
+    v.retain(|e| now >= e.1 && now - e.1 < FLARE_COVERED_SECONDS);
+    v.iter().map(|e| e.0).collect()
+}
+
+fn flare_cover(creature: usize, bodies: &[usize], now: f64) {
+    if let Ok(mut g) = FLARE_COVERED.try_lock() {
+        let m = g.get_or_insert_with(HashMap::new);
+        if m.len() > 64 {
+            m.retain(|_, v| v.iter().any(|e| (now - e.1).abs() < FLARE_COVERED_SECONDS));
+        }
+        m.entry(creature).or_default().extend(bodies.iter().map(|&b| (b, now)));
+    }
+}
+
 pub(crate) const FLARE_VOLLEY_MAX: u32 = 40;
 pub(crate) static FLARE_VOLLEY: AtomicU32 = AtomicU32::new(8);
 pub(crate) static FLARE_DODGE_SPEED: AtomicU32 = AtomicU32::new(0x42c8_0000); // 100.0
 /// v1.30.0: per ship, (end of the volley's missiles on the game clock, flares fired, flares wanted).
 pub(crate) static FLARE_VOLLEYS: Mutex<Option<HashMap<usize, (f64, u32, u32)>>> = Mutex::new(None);
+/// v1.38.38 (same correction as MBEAM_SQUARE_START: "une queue de flare"): a volley with at least FLARE_TAIL_MIN seconds
+/// left goes out one release at a time from FLARE_TAIL_FROM seconds before its missile, every FLARE_TAIL_GAP s (shared
+/// between the missiles of the group), a tail behind the ship instead of one packet. A later volley stays a packet.
+pub(crate) const FLARE_TAIL_MIN: f32 = 2.25;
+pub(crate) const FLARE_TAIL_FROM: f32 = 3.0;
+pub(crate) const FLARE_TAIL_GAP: f64 = 0.25;
+/// Per ship: (the volley's end in FLARE_VOLLEYS, next release, time between two).
+pub(crate) static FLARE_TAILS: Mutex<Option<HashMap<usize, (f64, f64, f64)>>> = Mutex::new(None);
 /// v1.35.0, SALVO (Stereosourcil's correction, 18:37 log combat 1 +76.8 s, A1 under 3 missiles 100-250 u apart: "booster
 /// dans la direction que j'ai choisi. 3 missiles certes, mais ils sont proches, il aurait esquivé les 3 en même temps.
 /// Pour être encore plus sûr, quelques flares"). A1 fled down-left along its slide into the missiles' height band and
@@ -264,6 +341,57 @@ pub(crate) const MJINK_CLEAR: f32 = 100.0;
 pub(crate) const MJINK_HOLD_MAX: f64 = 2.5;
 /// Per ship: (until, course x, y, missile body).
 pub(crate) static MJINKS: Mutex<Option<HashMap<usize, (f64, f32, f32, usize)>>> = Mutex::new(None);
+/// v1.38.26 (Stereosourcil, 26/12 17:41 log combat 16 +32.2 s: "Pourquoi fait il demi tour à ce moment? Il était bien parti
+/// pour esquiver le missile!"): MJINK sent A1 down, away from the line; its hold ran out 1.2 s before the missile, which
+/// came later than expected, and MBEAM took back the side it had kept from before (up): 160 -> 100 u/s in front of the
+/// missile, destroyed. While the jink is held, the beam's side for that missile is the jink's, and the beam that
+/// follows is square, without the lean toward the missile. Per ship: (missile body, last tick of the jink).
+pub(crate) static MJINK_SIDES: Mutex<Option<HashMap<usize, (usize, f64)>>> = Mutex::new(None);
+/// The jink's side counts for this long after it (s).
+pub(crate) const MJINK_SIDE_SECONDS: f64 = 3.0;
+/// v1.38.35, UPTURN (Stereosourcil's correction, 26/12 21:41 log combat 3 +8.1 s, A1: "Esquive sans flaire facile, en
+/// faisant un petit coup vers le haut (je dois preciser que la propulsion vers le haut est beaucoup plus reactive est
+/// puissante)"): A1 fell at 230 u/s with a missile coming from below, MBEAM kept the dive ("too late to turn"), the
+/// ground guard then reversed it 0.45 s before the missile (closest 47 u). 45 logs of December, ships falling faster
+/// than 100 u/s 1.3 s before a missile at their height or below: hit 5 % (player) / 8 % (allies) when they turned up by
+/// 80 u/s or more, 17 / 17 % when they kept falling, 26 / 34 % when they only slowed. So a firm turn up with a boost, or
+/// none: falling at this speed (u/s) or more, on the upper side of the missile's line, when the ground guard would
+/// break the dive before the missile is past.
+pub(crate) const UPTURN_FALL_SPEED: f32 = 120.0;
+/// The missile due in this many seconds at least (else too late), MBEAM_SECONDS at most.
+pub(crate) const UPTURN_SECONDS_MIN: f32 = 1.0;
+/// Sideways part of the course, away from the missile (his: 0.26).
+pub(crate) const UPTURN_LEAN: f32 = 0.26;
+pub(crate) const UPTURN_BOOST_SECONDS: f64 = 0.8;
+/// Hottest engine at the start (degrees).
+pub(crate) const UPTURN_MAX_START: f32 = 200.0;
+pub(crate) const UPTURN_HOLD_AFTER: f64 = 0.2;
+/// v1.38.35, DIP (Stereosourcil, 26/12: "j'aime en general plonger legerement en bas pour preparer le coup vers le haut, dans
+/// la mesure du possible"). Same 45 logs, ~9300 missiles: falling at 80-140 u/s, then up before the missile: hit 8 %
+/// (player) / 10 % (allies), all missiles 16 / 19 %; median: 85-95 u/s down from 4 to 2 s before it, level 1 s before.
+/// A locked missile flying within ~45 degrees of level, due in DIP_SECONDS_MIN..DIP_SECONDS_MAX s, alone, no shot nor
+/// enemy below, room above the ground: down at about DIP_SPEED, then UPTURN from DIP_TURN_SECONDS.
+pub(crate) const DIP_SECONDS_MAX: f32 = 3.8;
+pub(crate) const DIP_SECONDS_MIN: f32 = 2.6;
+pub(crate) const DIP_TURN_SECONDS: f32 = 2.0;
+pub(crate) const DIP_SPEED: f32 = 95.0;
+/// Under this fall speed (u/s) at the turn there is no dive to leave: MBEAM goes on.
+pub(crate) const DIP_MIN_FALL: f32 = 30.0;
+/// The missile's heading: horizontal part at least this.
+pub(crate) const DIP_LEVEL: f32 = 0.7;
+/// Not when the ship already climbs faster than this (u/s): a dodge up is under way.
+pub(crate) const DIP_MAX_CLIMB: f32 = 30.0;
+/// Room under the ship at the start, above GROUND_FLOOR_Y (the dip, then the stop).
+pub(crate) const DIP_ROOM: f32 = 450.0;
+/// Another missile this close behind the first one (s): no dip.
+pub(crate) const DIP_ALONE_GAP: f32 = 1.0;
+pub(crate) static MISSILE_DIP: AtomicBool = AtomicBool::new(true);
+/// Per ship: (the missile, start, last tick).
+pub(crate) static DIPS: Mutex<Option<HashMap<usize, (usize, f64, f64)>>> = Mutex::new(None);
+/// Per ship: (held until, the missile, the course's sideways part).
+pub(crate) static UPTURNS: Mutex<Option<HashMap<usize, (f64, usize, f32)>>> = Mutex::new(None);
+/// The jink must point at least this much (cosine) along the beam to set its side.
+pub(crate) const MJINK_SIDE_COS: f32 = 0.1;
 /// v1.5 (MKEEP / MBEND), one missile, from 309 ally missiles: 1.5 s before it arrived, a ship already crossing its path
 /// that kept its heading was hit 1.7 % of the time, 10.5 % when the dodge turned it; moving along the path or toward
 /// it: 8.5 % keeping within 45 degrees, 14.5 % turning more. From MKEEP_SECONDS, at MKEEP_MIN_SPEED or more: crossing
@@ -313,6 +441,7 @@ pub(super) unsafe fn rule_missile_sidestep(ctx: &mut Steer) {
     let mut msoon: Option<(usize, f32, f32, f32, f32, f32)> = None;
     // v0.71: (seconds to impact, flight axis x/y, position x/y) of each locked missile under ELAN_MISSILE_SECONDS
     let mut chasing: Vec<(f32, f32, f32, f32, f32)> = Vec::new();
+    let mut chasing_bodies: Vec<usize> = Vec::new();
     // v0.69: where a climbing ship will be in CLIMB_LOOKAHEAD s, for the missile breaks
     let (m_vx, m_vy) = ship_velocity(creature, read::<f64>(CLOCK), sx, sy);
     let early_ly = sy + (if m_vy.is_finite() { m_vy.min(0.0) } else { 0.0 }) * CLIMB_LOOKAHEAD;
@@ -382,6 +511,7 @@ pub(super) unsafe fn rule_missile_sidestep(ctx: &mut Steer) {
                         // v0.71: every locked missile coming soon, with its position (for the momentum checks)
                         if t < ELAN_MISSILE_SECONDS && chasing.len() < 32 {
                             chasing.push((t, ax_, ay_, x, y));
+                            chasing_bodies.push(missiles.bodies.get(k).copied().unwrap_or(0));
                         }
                         if chase.map_or(true, |c| t < c.0) {
                             chase = Some((t, ax_, ay_));
@@ -554,6 +684,7 @@ pub(super) unsafe fn rule_missile_sidestep(ctx: &mut Steer) {
     ctx.chase = chase;
     ctx.msoon = msoon;
     ctx.chasing = chasing;
+    ctx.chasing_bodies = chasing_bodies;
     ctx.m_vx = m_vx;
     ctx.m_vy = m_vy;
     ctx.first_axis = first_axis;
@@ -899,26 +1030,45 @@ pub(super) unsafe fn rule_breaks_and_flares(ctx: &mut Steer) {
     if flares::enabled() && missiles_tracking > 0 {
         let now_f = read::<f64>(CLOCK);
         let dodge_speed = fload(&FLARE_DODGE_SPEED);
-        let mut order: Vec<(f32, f32, f32)> = chasing.iter().map(|c| (c.0, c.3, c.4)).collect();
+        let mut order: Vec<(f32, f32, f32, usize)> =
+            chasing.iter().enumerate().map(|(i, c)| (c.0, c.3, c.4, ctx.chasing_bodies.get(i).copied().unwrap_or(0))).collect();
         order.sort_by(|a, b| a.0.partial_cmp(&b.0).unwrap_or(std::cmp::Ordering::Equal));
         let mut prev_t = f32::NEG_INFINITY;
         // the first missile that cannot be dodged: (seconds, speed across its line), the missiles arriving with it,
         // the dodgeable ones before it
         let mut need: Option<(f32, f32)> = None;
         let (mut group, mut dodged) = (0u32, 0u32);
-        for &(t, x, y) in &order {
+        // v1.38.29: the missiles of the volley, those that had theirs, and the ship flying away from a missile
+        let mut group_bodies: Vec<usize> = Vec::new();
+        let covered = flare_covered(creature, now_f);
+        let behind = |x: f32, y: f32| {
+            let (dx_, dy_) = (sx - x, sy - y);
+            let d = dx_.hypot(dy_);
+            let v = m_vx.hypot(m_vy);
+            d > 1.0 && v.is_finite() && v >= FLARE_BEHIND_SPEED && (m_vx * dx_ + m_vy * dy_) / (d * v) >= FLARE_BEHIND_COS
+        };
+        let late_ok = order.first().is_some_and(|o| o.0 >= FLARE_BEHIND_LAST && o.0 < FLARE_LATE_SECONDS && behind(o.1, o.2));
+        for &(t, x, y, body) in &order {
             let (dx_, dy_) = (sx - x, sy - y);
             let d = dx_.hypot(dy_);
             let across = if d > 1.0 && m_vx.is_finite() && m_vy.is_finite() { ((m_vx * dy_ - m_vy * dx_) / d).abs() } else { 0.0 };
-            let dodgeable = across >= dodge_speed && t - prev_t >= FLARE_DODGE_GAP;
+            let next_after_late = late_ok && prev_t.is_finite();
+            let dodgeable = across >= dodge_speed && t - prev_t >= FLARE_DODGE_GAP && !next_after_late;
             prev_t = t;
+            if body != 0 && covered.contains(&body) {
+                continue;
+            }
             match need {
                 None if dodgeable => dodged += 1,
                 None => {
                     need = Some((t, across));
                     group = 1;
+                    group_bodies.push(body);
                 }
-                Some((n, _)) if t - n < FLARE_DODGE_GAP => group += 1,
+                Some((n, _)) if t - n < FLARE_DODGE_GAP => {
+                    group += 1;
+                    group_bodies.push(body);
+                }
                 _ => {}
             }
         }
@@ -931,27 +1081,62 @@ pub(super) unsafe fn rule_breaks_and_flares(ctx: &mut Steer) {
             }
             let mut volley = m.get(&creature).copied();
             let going = volley.is_some_and(|v| v.1 < v.2 && now_f < v.0);
-            if !going {
+            // a tail under way does not make the next missile wait for its flares
+            let on_tail = going
+                && FLARE_TAILS
+                    .try_lock()
+                    .ok()
+                    .and_then(|t| t.as_ref().and_then(|t| t.get(&creature).copied()))
+                    .is_some_and(|t| volley.is_some_and(|v| v.0 == t.0));
+            if !going || on_tail {
                 if let Some((n, across)) = need {
-                    let covered = volley.is_some_and(|v| now_f + (n as f64) <= v.0);
-                    if n < FLARE_VOLLEY_SECONDS && n >= FLARE_LATE_SECONDS && !covered && per > 0 {
+                    if n < FLARE_VOLLEY_SECONDS && (n >= FLARE_LATE_SECONDS || late_ok) && per > 0 {
                         let want = (per * group).min(FLARE_VOLLEY_MAX);
-                        volley = Some((now_f + (n + FLARE_DODGE_GAP) as f64, 0, want));
+                        let end = now_f + (n + FLARE_DODGE_GAP) as f64;
+                        volley = Some((end, 0, want));
+                        let is_tail = !late_ok && n >= FLARE_TAIL_MIN;
+                        if let Ok(mut t) = FLARE_TAILS.try_lock() {
+                            let t = t.get_or_insert_with(HashMap::new);
+                            if t.len() > 64 {
+                                t.retain(|_, v| now_f - v.0 < 30.0);
+                            }
+                            if is_tail {
+                                let first = if on_tail { now_f } else { now_f + (n - FLARE_TAIL_FROM).max(0.0) as f64 };
+                                t.insert(creature, (end, first, FLARE_TAIL_GAP / group.max(1) as f64));
+                            } else {
+                                t.remove(&creature);
+                            }
+                        }
+                        flare_cover(creature, &group_bodies, now_f);
                         if DEBUG_LOG.load(Ordering::Relaxed) {
                             log::info!(
-                                "hf_elite_pilots: FLAREVOLLEY {creature:#x} t {now_f:.2} | missile in {n:.2} s, crossed at {across:.0} u/s | {group} missile(s) with it, {dodged} dodgeable before | {want} flares"
+                                "hf_elite_pilots: FLAREVOLLEY {creature:#x} t {now_f:.2} | missile in {n:.2} s, crossed at {across:.0} u/s | {group} missile(s) with it, {dodged} dodgeable before | {want} flares{}{}",
+                                if late_ok { " | late, the first missile is behind" } else { "" },
+                                if is_tail { " | tail" } else { "" }
                             );
                         }
                     }
                 }
             }
             if let Some(mut v) = volley {
-                if v.1 < v.2 && now_f < v.0 && soonest_missile >= FLARE_LATE_SECONDS {
-                    let (tried, fired, left) = flares::release(creature);
-                    v.1 += fired;
+                if v.1 < v.2 && now_f < v.0 && (soonest_missile >= FLARE_LATE_SECONDS || late_ok) {
+                    let tail = FLARE_TAILS.try_lock().ok().and_then(|t| t.as_ref().and_then(|t| t.get(&creature).copied())).filter(|t| t.0 == v.0);
                     firing = true;
-                    if tried > 0 || fired > 0 {
-                        flare_note = Some((fired, left));
+                    if tail.is_some_and(|t| now_f < t.1) {
+                        // between two flares of the tail: ready again just in time for the next one
+                        let wait = tail.map_or(0.0, |t| (t.1 - now_f) as f32);
+                        flare_hold = flares::hold_for(creature, wait) > 0;
+                    } else {
+                        let (tried, fired, left) = if tail.is_some() { flares::release_up_to(creature, 1) } else { flares::release(creature) };
+                        v.1 += fired;
+                        if tried > 0 || fired > 0 {
+                            flare_note = Some((fired, left));
+                        }
+                        if let (Some(t), true) = (tail, fired > 0) {
+                            if let Ok(mut g) = FLARE_TAILS.try_lock() {
+                                g.get_or_insert_with(HashMap::new).insert(creature, (t.0, now_f + t.2, t.2));
+                            }
+                        }
                     }
                 }
                 m.insert(creature, v);
@@ -1303,6 +1488,7 @@ pub(super) unsafe fn rule_mbeam(ctx: &mut Steer) {
     };
     // 48. v1.14.3, MBEAM (see MBEAM_SECONDS): square across the soonest locked missile's line, Stereosourcil's way.
     let mut mbeam = false;
+    let mut fleeing = false;
     if MISSILE_BEAM.load(Ordering::Relaxed) && dodges && !leaving {
         if let Some((body, mx_, my_, mvx_, mvy_, mt)) = msoon {
             let (dx, dy) = (sx - mx_, sy - my_);
@@ -1430,6 +1616,17 @@ pub(super) unsafe fn rule_mbeam(ctx: &mut Steer) {
                         side = slide_side;
                         why = Some("too late to turn");
                     }
+                    // v1.38.29: nor inside the lock, when the salvo's kept beam has turned against the ship's way
+                    // (the first missile passed behind it; see FLARE_BEHIND_COS)
+                    if locked
+                        && why == Some("salvo")
+                        && side != slide_side
+                        && slide.abs() >= MBEAM_HOLD_ACROSS
+                        && !anti_bad(perp(slide_side).0, perp(slide_side).1)
+                    {
+                        side = slide_side;
+                        why = Some("salvo, too late to turn");
+                    }
                     let (bx_, by_) = perp(side);
                     m.insert(creature, (body, side, now_b, bx_, by_));
                 } else if !locked && blocked(side) && !blocked(-side) {
@@ -1474,44 +1671,171 @@ pub(super) unsafe fn rule_mbeam(ctx: &mut Steer) {
                 // v1.34.0, hold the line (see MBEAM_HOLD_ACROSS): straight along the velocity, no lean, while it
                 // crosses fast enough toward the side and that way is free (no edge, enemy, close gun, nor the missile)
                 let across = slide * side;
-                let held = pv.is_finite() && pv > 1.0 && across >= MBEAM_HOLD_ACROSS && {
+                // v1.38.26: the course after a jink from this missile (see MJINK_SIDES)
+                let after_jink = MJINK_SIDES
+                    .try_lock()
+                    .ok()
+                    .and_then(|g| g.as_ref().and_then(|m| m.get(&creature).copied()))
+                    .is_some_and(|(b, at)| b == body && now_b >= at && now_b - at < MJINK_SIDE_SECONDS);
+                // v1.38.29: the hold of the last tick on this missile, and whether it may go on (see MBEAM_BEHIND_COS)
+                let last = MBEAM_HOLDS
+                    .try_lock()
+                    .ok()
+                    .and_then(|g| g.as_ref().and_then(|m| m.get(&creature).copied()))
+                    .filter(|e| e.0 == body && now_b >= e.1 && now_b - e.1 < 0.3);
+                let passes_behind = last.is_some() && mt < MBEAM_LOCK_SECONDS && pv >= MBEAM_HOLD_ACROSS && {
+                    let (wx, wy) = (mvx_ - pvx, mvy_ - pvy);
+                    let w2 = wx * wx + wy * wy;
+                    let t = if w2 > 1.0 { ((dx * wx + dy * wy) / w2).max(0.0) } else { 0.0 };
+                    let miss = (dx - wx * t).hypot(dy - wy * t);
+                    (pvx * ux + pvy * uy) / pv >= MBEAM_BEHIND_COS && miss >= ctx.radius + MBEAM_BEHIND_MISS
+                };
+                let held = pv.is_finite() && pv > 1.0 && (across >= MBEAM_HOLD_ACROSS || passes_behind) && {
                     let (vx1, vy1) = (pvx / pv, pvy / pv);
                     vx1 * ux + vy1 * uy > -0.87 && !anti_bad(vx1, vy1) && !toward_group(vx1, vy1) && !toward_gun(vx1, vy1)
                 };
-                if held {
+                // v1.38.38: the line has turned toward the missile (see MBEAM_SQUARE_START)
+                let square = {
+                    let closing = if pv.is_finite() && pv > 1.0 { -(pvx * ux + pvy * uy) / pv } else { 0.0 };
+                    let a = MBEAM_SQUARE_AWAY.to_radians();
+                    let (px1, py1) = perp(side);
+                    let (qx, qy) = (px1 * a.cos() + ux * a.sin(), py1 * a.cos() + uy * a.sin());
+                    let free = !anti_bad(qx, qy) && !toward_group(qx, qy) && !toward_gun(qx, qy);
+                    match MBEAM_SQUARES.try_lock() {
+                        Ok(mut g) => {
+                            let m = g.get_or_insert_with(HashMap::new);
+                            if m.len() > 64 {
+                                m.retain(|_, e| (now_b - e.1).abs() < 10.0);
+                            }
+                            let was = m.get(&creature).is_some_and(|e| e.0 == body && now_b >= e.1 && now_b - e.1 < 0.3);
+                            let on = free
+                                && if was { closing > MBEAM_SQUARE_END } else { held && closing > MBEAM_SQUARE_START && mt >= MBEAM_SQUARE_SECONDS };
+                            if on {
+                                m.insert(creature, (body, now_b));
+                            } else {
+                                m.remove(&creature);
+                            }
+                            if on != was && DEBUG_LOG.load(Ordering::Relaxed) {
+                                log::info!(
+                                    "hf_elite_pilots: MBEAM square {}{creature:#x} t {now_b:.2} | missile in {mt:.2} s at {d:.0} u | closing {:.0} deg off square, across {across:+.0} u/s, speed {pv:.0} | square course {qx:+.2} {qy:+.2}",
+                                    if on { "" } else { "end " },
+                                    closing.clamp(-1.0, 1.0).asin().to_degrees()
+                                );
+                            }
+                            on.then_some((qx, qy))
+                        }
+                        Err(_) => None,
+                    }
+                };
+                let held = held && square.is_none();
+                // v1.38.39: no good way across: away from the missiles (see FLEE_ACROSS)
+                let mut flee: Option<(f32, f32)> = None;
+                if MISSILE_FLEE.load(Ordering::Relaxed) {
+                    if let Ok(mut g) = MBEAM_FLEES.try_lock() {
+                        let m = g.get_or_insert_with(HashMap::new);
+                        if m.len() > 64 {
+                            m.retain(|_, e| (now_b - e.1).abs() < 10.0);
+                        }
+                        let was = m.get(&creature).copied().filter(|e| e.0 == body && now_b >= e.1 && now_b - e.1 < 0.3);
+                        let away = pvx * ux + pvy * uy;
+                        let (qx, qy) = perp(side);
+                        let why = if held || square.is_some() || slide.abs() >= FLEE_ACROSS || away < -FLEE_CLOSING {
+                            ""
+                        } else if was.is_some() {
+                            "going on"
+                        } else if mt < FLEE_SECONDS {
+                            ""
+                        } else if blocked(1.0) && blocked(-1.0) {
+                            "both sides blocked"
+                        } else if ctx.chasing.iter().any(|c| {
+                            let (ox, oy) = (c.3 - sx, c.4 - sy);
+                            let o = ox.hypot(oy);
+                            c.0 < MBEAM_SECONDS && o > 1.0 && (qx * ox + qy * oy) / o > FLEE_OTHER_COS
+                        }) {
+                            "another missile that way"
+                        } else if away >= FLEE_AWAY && (FLEE_ACROSS - slide.abs()) / FLEE_ACCEL > mt - FLEE_MARGIN {
+                            "no time to cross"
+                        } else {
+                            ""
+                        };
+                        if !why.is_empty() {
+                            let (mut fx, mut fy, mut w) = (0.0f32, 0.0f32, 0.0f32);
+                            for c in ctx.chasing.iter().filter(|c| c.0.is_finite() && c.0 < MBEAM_SECONDS) {
+                                let (ox, oy) = (sx - c.3, sy - c.4);
+                                let o = ox.hypot(oy);
+                                if o > 1.0 {
+                                    let k = 1.0 / c.0.max(0.3);
+                                    (fx, fy, w) = (fx + ox / o * k, fy + oy / o * k, w + k);
+                                }
+                            }
+                            let f = fx.hypot(fy);
+                            if w > 0.0 && f / w >= FLEE_MEAN_MIN {
+                                let (fx, fy) = (fx / f, fy / f);
+                                flee = FLEE_TURNS
+                                    .iter()
+                                    .map(|a| a.to_radians())
+                                    .map(|a| (fx * a.cos() - fy * a.sin(), fx * a.sin() + fy * a.cos()))
+                                    .find(|&(x, y)| !anti_bad(x, y) && !toward_group(x, y) && !toward_gun(x, y));
+                            }
+                        }
+                        let debug = DEBUG_LOG.load(Ordering::Relaxed);
+                        if let Some((x, y)) = flee {
+                            if was.is_none() && debug {
+                                log::info!(
+                                    "hf_elite_pilots: FLEE {creature:#x} t {now_b:.2} | {why} | missile in {mt:.2} s at {d:.0} u | away {away:+.0} u/s, across {:.0} u/s | course {x:+.2} {y:+.2}",
+                                    slide.abs()
+                                );
+                            }
+                            m.insert(creature, (body, now_b, was.map_or(now_b, |e| e.2)));
+                        } else if let Some(e) = was {
+                            m.remove(&creature);
+                            if debug {
+                                log::info!(
+                                    "hf_elite_pilots: FLEE end {creature:#x} t {now_b:.2} | after {:.2} s | missile in {mt:.2} s | away {away:+.0} u/s, across {:.0} u/s",
+                                    now_b - e.2,
+                                    slide.abs()
+                                );
+                            }
+                        }
+                    }
+                }
+                fleeing = flee.is_some();
+                if let Some(q) = flee {
+                    (cx, cy) = q;
+                } else if let Some(q) = square {
+                    (cx, cy) = q;
+                } else if held {
                     (cx, cy) = (pvx / pv, pvy / pv);
-                } else if mt < MBEAM_LEAN_SECONDS {
+                } else if mt < MBEAM_LEAN_SECONDS && !after_jink {
                     let a = MBEAM_LEAN_DEG.to_radians();
                     let (lx_, ly_) = (cx * a.cos() - ux * a.sin(), cy * a.cos() - uy * a.sin());
                     let l = lx_.hypot(ly_).max(1.0e-6);
                     (cx, cy) = (lx_ / l, ly_ / l);
                 }
-                if DEBUG_LOG.load(Ordering::Relaxed) {
-                    if let Ok(mut g) = MBEAM_HOLDS.try_lock() {
-                        let m = g.get_or_insert_with(HashMap::new);
-                        if m.len() > 64 {
-                            m.retain(|_, e| (now_b - e.1).abs() < 10.0);
-                        }
-                        let last = m.get(&creature).copied().filter(|e| e.0 == body && now_b >= e.1 && now_b - e.1 < 0.3);
-                        if held && last.is_none() {
+                if let Ok(mut g) = MBEAM_HOLDS.try_lock() {
+                    let m = g.get_or_insert_with(HashMap::new);
+                    if m.len() > 64 {
+                        m.retain(|_, e| (now_b - e.1).abs() < 10.0);
+                    }
+                    let debug = DEBUG_LOG.load(Ordering::Relaxed);
+                    if held && last.is_none() && debug {
+                        log::info!(
+                            "hf_elite_pilots: MBEAM hold {creature:#x} t {now_b:.2} | missile in {mt:.2} s at {d:.0} u | across {across:+.0} u/s, speed {pv:.0} | course {cx:+.2} {cy:+.2}"
+                        );
+                    } else if !held && debug {
+                        if let Some((_, _, t0, a0)) = last {
                             log::info!(
-                                "hf_elite_pilots: MBEAM hold {creature:#x} t {now_b:.2} | missile in {mt:.2} s at {d:.0} u | across {across:+.0} u/s, speed {pv:.0} | course {cx:+.2} {cy:+.2}"
+                                "hf_elite_pilots: MBEAM hold end {creature:#x} t {now_b:.2} | held {:.2} s | across {a0:+.0} -> {across:+.0} u/s | missile in {mt:.2} s",
+                                now_b - t0
                             );
-                        } else if !held {
-                            if let Some((_, _, t0, a0)) = last {
-                                log::info!(
-                                    "hf_elite_pilots: MBEAM hold end {creature:#x} t {now_b:.2} | held {:.2} s | across {a0:+.0} -> {across:+.0} u/s | missile in {mt:.2} s",
-                                    now_b - t0
-                                );
-                            }
                         }
-                        if held {
-                            let t0 = last.map_or(now_b, |e| e.2);
-                            let a0 = last.map_or(across, |e| e.3);
-                            m.insert(creature, (body, now_b, t0, a0));
-                        } else {
-                            m.remove(&creature);
-                        }
+                    }
+                    if held {
+                        let t0 = last.map_or(now_b, |e| e.2);
+                        let a0 = last.map_or(across, |e| e.3);
+                        m.insert(creature, (body, now_b, t0, a0));
+                    } else {
+                        m.remove(&creature);
                     }
                 }
                 let n = nx.hypot(ny);
@@ -1558,6 +1882,7 @@ pub(super) unsafe fn rule_mbeam(ctx: &mut Steer) {
     ctx.shell_tap = shell_tap;
     ctx.beam_shell = beam_shell;
     ctx.mbeam = mbeam;
+    ctx.flee = fleeing;
 }
 
 pub(super) unsafe fn rule_salvo(ctx: &mut Steer) {
@@ -1672,9 +1997,11 @@ pub(super) unsafe fn rule_salvo(ctx: &mut Steer) {
                 if flares::enabled() {
                     if let Ok(mut g) = FLARE_VOLLEYS.try_lock() {
                         let m = g.get_or_insert_with(HashMap::new);
-                        let going = m.get(&creature).is_some_and(|v| v.1 < v.2 && now_v < v.0);
+                        let tail = FLARE_TAILS.try_lock().ok().and_then(|t| t.as_ref().and_then(|t| t.get(&creature).map(|t| t.0)));
+                        let going = m.get(&creature).is_some_and(|v| v.1 < v.2 && now_v < v.0 && tail != Some(v.0));
                         if !going {
                             m.insert(creature, (until, 0, SALVO_FLARES));
+                            flare_cover(creature, &ctx.chasing_bodies, now_v);
                             flares_asked = SALVO_FLARES;
                         }
                     }
@@ -1728,8 +2055,13 @@ pub(super) unsafe fn rule_missile_jink(ctx: &mut Steer) {
         }
         match m.get(&creature).copied() {
             Some(e) if now < e.0 && e.0 - now < 5.0 => held = Some(e),
-            Some(_) => {
+            Some(e) => {
                 m.remove(&creature);
+                if let Some((body, _, _, _, _, mt)) = ctx.msoon {
+                    if body == e.3 && DEBUG_LOG.load(Ordering::Relaxed) {
+                        log::info!("hf_elite_pilots: MJINK end {creature:#x} t {now:.2} | the missile still comes, in {mt:.2} s: the beam keeps the jink's side");
+                    }
+                }
             }
             None => {}
         }
@@ -1778,7 +2110,25 @@ pub(super) unsafe fn rule_missile_jink(ctx: &mut Steer) {
         }
         held = Some((until, qx, qy, body));
     }
-    if let Some((until, qx, qy, _)) = held {
+    if let Some((until, qx, qy, jbody)) = held {
+        // v1.38.26: the beam's side for this missile becomes the jink's (see MJINK_SIDES)
+        if let Some((body, mx_, my_, _, _, _)) = ctx.msoon {
+            let (dx, dy) = (sx - mx_, sy - my_);
+            let d = dx.hypot(dy);
+            let along = (qy * dx - qx * dy) / d.max(1.0); // on MBEAM's perp(1) = (-uy, ux)
+            if body == jbody && along.abs() >= MJINK_SIDE_COS {
+                if let Ok(mut g) = MBEAM_SIDES.try_lock() {
+                    g.get_or_insert_with(HashMap::new).insert(creature, (body, along.signum(), now, qx, qy));
+                }
+                if let Ok(mut g) = MJINK_SIDES.try_lock() {
+                    let m = g.get_or_insert_with(HashMap::new);
+                    if m.len() > 64 {
+                        m.retain(|_, e| (now - e.1).abs() < 5.0);
+                    }
+                    m.insert(creature, (body, now));
+                }
+            }
+        }
         nx = qx * n;
         ny = qy * n;
         boost::full_power(creature, now, (until - now).clamp(0.05, MJINK_HOLD_MAX));
@@ -1789,6 +2139,294 @@ pub(super) unsafe fn rule_missile_jink(ctx: &mut Steer) {
     ctx.nx = nx;
     ctx.ny = ny;
     ctx.mjink = jink;
+}
+
+/// v1.38.35: the light dive before UPTURN. Sets the course while it lasts; true once it is time to turn up.
+unsafe fn missile_dip(ctx: &mut Steer, now: f64) -> bool {
+    let creature = ctx.creature;
+    let (sx, sy, vy) = (ctx.sx, ctx.sy, ctx.vel_y);
+    let Ok(mut g) = DIPS.try_lock() else { return false };
+    let m = g.get_or_insert_with(HashMap::new);
+    if m.len() > 64 {
+        m.retain(|_, e| (now - e.2).abs() < 10.0);
+    }
+    let kept = m.get(&creature).copied().filter(|e| now >= e.2 && now - e.2 < 0.3);
+    let debug = DEBUG_LOG.load(Ordering::Relaxed);
+    let mut why = "the missile is gone";
+    if let Some((body, mx_, my_, mvx_, mvy_, mt)) = ctx.msoon.filter(|s| s.5.is_finite() && kept.map_or(true, |e| e.0 == s.0)) {
+        if kept.is_some() && mt <= DIP_TURN_SECONDS {
+            m.remove(&creature);
+            return true;
+        }
+        let ms = mvx_.hypot(mvy_);
+        let away = if sx >= mx_ { 1.0 } else { -1.0 };
+        let wall = (away > 0.0 && sx > ARENA_X - DODGE_WALL_MIN) || (away < 0.0 && sx < -ARENA_X + DODGE_WALL_MIN);
+        let window = if kept.is_some() { mt < DIP_SECONDS_MAX + 1.0 } else { (DIP_SECONDS_MIN..DIP_SECONDS_MAX).contains(&mt) };
+        let near = ctx.chasing.iter().filter(|c| c.0.is_finite() && c.0 < mt + DIP_ALONE_GAP).count();
+        let foe_below = ctx.enemy_pos.iter().any(|&(ex, ey)| {
+            let (tx, ty) = (ex - sx, ey - sy);
+            let d = tx.hypot(ty);
+            d.is_finite() && d > 1.0 && d < SALVO_FOE_DISTANCE && ty / d > SALVO_FOE_COS
+        });
+        // room for what is left of the dip, and for the stop
+        let left = (mt - DIP_TURN_SECONDS).max(0.0) * DIP_SPEED;
+        let room = if kept.is_some() { left + 200.0 } else { DIP_ROOM };
+        why = if !MISSILE_DIP.load(Ordering::Relaxed) || !ctx.dodges || ctx.leaving || !vy.is_finite() || !window {
+            "off"
+        } else if ctx.flee || ctx.salvo || ctx.mjink || near > 1 {
+            "other missiles"
+        } else if ctx.anti.as_ref().is_some_and(|a| !a.soft) {
+            "a shot comes"
+        } else if foe_below {
+            "enemy below"
+        } else if sy + room > GROUND_FLOOR_Y {
+            "ground"
+        } else if kept.is_none() && (!(ms > 100.0) || mvx_.abs() < DIP_LEVEL * ms || vy < -DIP_MAX_CLIMB) {
+            "not this missile"
+        } else {
+            ""
+        };
+        if why.is_empty() {
+            if kept.is_none() && debug {
+                log::info!("hf_elite_pilots: DIP {creature:#x} t {now:.2} | missile in {mt:.2} s from {mx_:.0} {my_:.0} | ship at y {sy:.0}, falling {vy:+.0} u/s");
+            }
+            m.insert(creature, (body, kept.map_or(now, |e| e.1), now));
+            // down until about DIP_SPEED, then more and more level: no swing
+            let cy = ((DIP_SPEED + 20.0 - vy) / 60.0).clamp(0.2, 0.96);
+            let cx = if wall { 0.0 } else { (1.0 - cy * cy).sqrt() * away };
+            let n = ctx.nx.hypot(ctx.ny);
+            let n = if n.is_finite() && n > 1.0e-3 { n } else { 1.0 };
+            ctx.nx = cx * n;
+            ctx.ny = cy * n;
+            boost::full_power(creature, now, 0.2);
+            return false;
+        }
+    }
+    if let Some(e) = kept {
+        m.remove(&creature);
+        if debug {
+            log::info!("hf_elite_pilots: DIP {creature:#x} t {now:.2} | dropped after {:.2} s ({why})", now - e.1);
+        }
+    }
+    false
+}
+
+pub(super) unsafe fn rule_upturn(ctx: &mut Steer) {
+    // 44c. v1.38.35, UPTURN (see UPTURN_FALL_SPEED): out of a dive that the ground would cut short, away from the missile.
+    let creature = ctx.creature;
+    let (sx, sy) = (ctx.sx, ctx.sy);
+    let (vx, vy) = (ctx.vel_x, ctx.vel_y);
+    let now = read::<f64>(CLOCK);
+    let mut held = None;
+    if let Ok(mut g) = UPTURNS.try_lock() {
+        let m = g.get_or_insert_with(HashMap::new);
+        if m.len() > 64 {
+            m.retain(|_, e| (now - e.0).abs() < 10.0);
+        }
+        if let Some(e) = m.get(&creature).copied() {
+            // until the missile has passed, or let go
+            if now < e.0 && e.0 - now < 5.0 && ctx.dodges && !ctx.leaving && ctx.chasing_bodies.contains(&e.1) {
+                held = Some((e.0, e.2));
+            } else {
+                m.remove(&creature);
+                if DEBUG_LOG.load(Ordering::Relaxed) {
+                    log::info!("hf_elite_pilots: UPTURN end {creature:#x} t {now:.2} | falling {vy:+.0} u/s, y {sy:.0}");
+                }
+            }
+        }
+    }
+    // the dip that prepares the turn (see DIP_SECONDS_MAX)
+    let dipped = if held.is_none() { missile_dip(ctx, now) } else { false };
+    if held.is_none() && (ctx.mbeam || dipped) && !ctx.flee && !ctx.salvo && !ctx.mjink && ctx.dodges && !ctx.leaving && vx.is_finite() && vy >= if dipped { DIP_MIN_FALL } else { UPTURN_FALL_SPEED } {
+        if let Some((body, mx_, my_, mvx_, mvy_, mt)) = ctx.msoon {
+            let ms = mvx_.hypot(mvy_);
+            if mt.is_finite() && (UPTURN_SECONDS_MIN..MBEAM_SECONDS).contains(&mt) && ms > 50.0 {
+                // the ship's side of the missile's line, and the way across it on that side
+                let off = (mvx_ * (sy - my_) - mvy_ * (sx - mx_)) / ms;
+                let up_side = off * mvx_ < 0.0;
+                // the ground guard (GROUND_LOOKAHEAD) would break the dive before the missile is past
+                let ground = sy + vy * (mt + GROUND_LOOKAHEAD) > GROUND_FLOOR_Y;
+                // up, a little away from the missile, not into a wall
+                let away = if sx >= mx_ { 1.0 } else { -1.0 };
+                let wall = (away > 0.0 && sx > ARENA_X - DODGE_WALL_MIN) || (away < 0.0 && sx < -ARENA_X + DODGE_WALL_MIN);
+                let cx = if wall { 0.0 } else { UPTURN_LEAN * away };
+                let cy = -(1.0 - cx * cx).sqrt();
+                let foe_above = ctx.enemy_pos.iter().any(|&(ex, ey)| {
+                    let (tx, ty) = (ex - sx, ey - sy);
+                    let d = tx.hypot(ty);
+                    d.is_finite() && d > 1.0 && d < SALVO_FOE_DISTANCE && (cx * tx + cy * ty) / d > SALVO_FOE_COS
+                });
+                if (dipped || (up_side && ground)) && !foe_above && ctx.ly >= DODGE_HIGH_Y {
+                    // a turn without the boost only slows a fast fall (hit most): cold engines or nothing, except after a dip
+                    let boosted = boost::tap_from(creature, now, UPTURN_BOOST_SECONDS, UPTURN_MAX_START);
+                    if boosted {
+                        boost::allow_overdrive(creature, now, UPTURN_BOOST_SECONDS, UPTURN_MAX_START + 20.0);
+                        // Stereosourcil: no flares for this one
+                        flare_cover(creature, &[body], now);
+                    }
+                    if boosted || dipped {
+                        let until = now + mt as f64 + UPTURN_HOLD_AFTER;
+                        if let Ok(mut g) = UPTURNS.try_lock() {
+                            g.get_or_insert_with(HashMap::new).insert(creature, (until, body, cx));
+                        }
+                        held = Some((until, cx));
+                    }
+                    if DEBUG_LOG.load(Ordering::Relaxed) && (boosted || dipped) {
+                        log::info!(
+                            "hf_elite_pilots: UPTURN {creature:#x} t {now:.2} | missile in {mt:.2} s, ship {:.0} u {} its line | falling {vy:+.0} u/s at y {sy:.0} | course {cx:+.2} {cy:+.2} | {} | boost {}",
+                            off.abs(),
+                            if up_side { "above" } else { "below" },
+                            if dipped { "after a dip" } else { "dive toward the ground" },
+                            if boosted { "yes" } else { "no" }
+                        );
+                    }
+                }
+            }
+        }
+    }
+    let mut upturn = false;
+    if let Some((until, cx)) = held {
+        let n = ctx.nx.hypot(ctx.ny);
+        let n = if n.is_finite() && n > 1.0e-3 { n } else { 1.0 };
+        let cy = -(1.0 - cx * cx).sqrt();
+        ctx.nx = cx * n;
+        ctx.ny = cy * n;
+        boost::full_power(creature, now, (until - now).clamp(0.05, 0.2));
+        upturn = true;
+        // the beam goes on up, and its hold on the old way ends
+        if let Some((body, mx_, my_, _, _, _)) = ctx.msoon {
+            let (dx, dy) = (sx - mx_, sy - my_);
+            let side = if cy * dx - cx * dy >= 0.0 { 1.0 } else { -1.0 }; // on MBEAM's perp(1) = (-uy, ux)
+            if let Ok(mut g) = MBEAM_SIDES.try_lock() {
+                g.get_or_insert_with(HashMap::new).insert(creature, (body, side, now, cx, cy));
+            }
+        }
+        if let Ok(mut g) = MBEAM_HOLDS.try_lock() {
+            g.get_or_insert_with(HashMap::new).remove(&creature);
+        }
+    }
+    ctx.ctrace.push(("upturn", ctx.nx, ctx.ny));
+    ctx.upturn = upturn;
+}
+
+/// v1.38.41, CROSS (Stereosourcil, 26/12: "le pire c'est qu'il s'est pris un missile qui était laché en ligne droite"; A2,
+/// 22:28 log, 51.8 s): MBEAM's hold kept a good crossing speed on a line that met the missile's exactly. 45 logs, locked
+/// missiles about 1.2 s out, both straight paths passing under 60 u apart, ship crossing at 80 u/s or more: hit 56 % with
+/// the crossing speed kept, 26-28 % with 20-50 u/s more, 11-12 % with over 50 more, 28-38 % braking by over 50 (the
+/// player and the allies alike). Under CROSS_SECONDS_MAX with the two paths passing within CROSS_MISS u: full power
+/// square to the missile, the way the ship already goes, with the boost when the engines allow it; full power the other
+/// way when that one is blocked. Held until the missile has passed, even if it lets go: it still comes straight.
+pub(crate) const CROSS_SECONDS_MAX: f32 = 1.5;
+pub(crate) const CROSS_SECONDS_MIN: f32 = 0.4;
+pub(crate) const CROSS_MISS: f32 = 80.0;
+pub(crate) const CROSS_ACROSS_MIN: f32 = 40.0;
+pub(crate) const CROSS_HOLD_AFTER: f64 = 0.2;
+/// v1.38.42 (22:57 log, t 77.64: crossing well at 160 u/s, an ally braked for an enemy still 600 u away and was hit): an
+/// enemy blocks a way only when the ship's path that way comes within this of it, and closer than now, until
+/// CROSS_FOE_AFTER s after the pass.
+pub(crate) const CROSS_FOE_CLEAR: f32 = 200.0;
+pub(crate) const CROSS_FOE_AFTER: f32 = 0.5;
+pub(crate) static MISSILE_CROSS: AtomicBool = AtomicBool::new(true);
+/// Per ship: (until, course x, course y, the missile).
+pub(crate) static CROSSES: Mutex<Option<HashMap<usize, (f64, f32, f32, usize)>>> = Mutex::new(None);
+
+pub(super) unsafe fn rule_cross(ctx: &mut Steer) {
+    // 44d. v1.38.41, CROSS (see CROSS_SECONDS_MAX)
+    let creature = ctx.creature;
+    let (sx, sy) = (ctx.sx, ctx.sy);
+    let (vx, vy) = (ctx.vel_x, ctx.vel_y);
+    let now = read::<f64>(CLOCK);
+    ctx.cross = false;
+    if !MISSILE_CROSS.load(Ordering::Relaxed) || !ctx.dodges || ctx.leaving || ctx.mjink || ctx.upturn || ctx.flee {
+        return;
+    }
+    let mut held = None;
+    if let Ok(mut g) = CROSSES.try_lock() {
+        let m = g.get_or_insert_with(HashMap::new);
+        if m.len() > 64 {
+            m.retain(|_, e| (now - e.0).abs() < 10.0);
+        }
+        held = m.get(&creature).copied().filter(|e| now < e.0 && e.0 - now < 3.0);
+    }
+    if held.is_none() && vx.is_finite() && vy.is_finite() {
+        if let Some((body, mx_, my_, mvx_, mvy_, mt)) = ctx.msoon {
+            let (dx, dy) = (sx - mx_, sy - my_);
+            let d = dx.hypot(dy);
+            // the missile seen from the ship: its closest pass when both go on straight
+            let (rvx, rvy) = (mvx_ - vx, mvy_ - vy);
+            let rr = rvx * rvx + rvy * rvy;
+            if d.is_finite() && d > 1.0 && rr.is_finite() && rr > 1.0 && mt.is_finite() {
+                let t = (dx * rvx + dy * rvy) / rr;
+                let miss = (rvx * t - dx).hypot(rvy * t - dy);
+                let (ux, uy) = (dx / d, dy / d);
+                let slide = vx * -uy + vy * ux;
+                if (CROSS_SECONDS_MIN..=CROSS_SECONDS_MAX).contains(&t) && miss < CROSS_MISS && slide.abs() >= CROSS_ACROSS_MIN {
+                    let side = if slide >= 0.0 { 1.0 } else { -1.0 };
+                    let (px, py) = (-uy * side, ux * side);
+                    let blocked = |x: f32, y: f32| {
+                        (x > 0.3 && sx > ARENA_X - DODGE_WALL_MIN)
+                            || (x < -0.3 && sx < -ARENA_X + DODGE_WALL_MIN)
+                            || (y > 0.3 && down_blocked(sy, vy))
+                            || (y < -0.3 && ctx.ly < DODGE_HIGH_Y)
+                            || ctx.enemy_pos.iter().any(|&(ex, ey)| {
+                                let e = (ex - sx).hypot(ey - sy);
+                                e.is_finite()
+                                    && (1..=8).any(|i| {
+                                        let s = (t + CROSS_FOE_AFTER) * i as f32 / 8.0;
+                                        let a = 0.5 * MBEAM_TURN_DECEL * s * s;
+                                        let p = (ex - (sx + vx * s + x * a)).hypot(ey - (sy + vy * s + y * a));
+                                        p < CROSS_FOE_CLEAR && p < e
+                                    })
+                            })
+                    };
+                    let way = if !blocked(px, py) {
+                        Some((px, py, "faster"))
+                    } else if !blocked(-px, -py) {
+                        Some((-px, -py, "braking, that way is blocked"))
+                    } else {
+                        None
+                    };
+                    if let Some((cx, cy, how)) = way {
+                        let until = now + t as f64 + CROSS_HOLD_AFTER;
+                        let boosted = boost::tap_from(creature, now, until - now, SALVO_BOOST_MAX_START);
+                        if boosted {
+                            boost::allow_overdrive(creature, now, until - now, SALVO_BOOST_MAX_START + 20.0);
+                        }
+                        if let Ok(mut g) = CROSSES.try_lock() {
+                            g.get_or_insert_with(HashMap::new).insert(creature, (until, cx, cy, body));
+                        }
+                        held = Some((until, cx, cy, body));
+                        if DEBUG_LOG.load(Ordering::Relaxed) {
+                            log::info!(
+                                "hf_elite_pilots: CROSS {creature:#x} t {now:.2} | missile in {t:.2} s at {d:.0} u, the two paths pass {miss:.0} u apart | across {:.0} u/s, {how} | course {cx:+.2} {cy:+.2} | boost {}",
+                                slide.abs(),
+                                if boosted { "yes" } else { "no" }
+                            );
+                        }
+                    }
+                }
+            }
+        }
+    }
+    if let Some((until, cx, cy, body)) = held {
+        let n = ctx.nx.hypot(ctx.ny);
+        let n = if n.is_finite() && n > 1.0e-3 { n } else { 1.0 };
+        ctx.nx = cx * n;
+        ctx.ny = cy * n;
+        boost::full_power(creature, now, (until - now).clamp(0.05, 0.2));
+        ctx.cross = true;
+        // the beam goes on the same way, and its hold on the old line ends
+        if let Some((_, mx_, my_, _, _, _)) = ctx.msoon.filter(|s| s.0 == body) {
+            let side = if cy * (sx - mx_) - cx * (sy - my_) >= 0.0 { 1.0 } else { -1.0 }; // on MBEAM's perp(1) = (-uy, ux)
+            if let Ok(mut g) = MBEAM_SIDES.try_lock() {
+                g.get_or_insert_with(HashMap::new).insert(creature, (body, side, now, cx, cy));
+            }
+        }
+        if let Ok(mut g) = MBEAM_HOLDS.try_lock() {
+            g.get_or_insert_with(HashMap::new).remove(&creature);
+        }
+    }
+    ctx.ctrace.push(("cross", ctx.nx, ctx.ny));
 }
 
 pub(super) unsafe fn rule_missile_guard(ctx: &mut Steer) {
