@@ -4,16 +4,22 @@
 //! wait before the first one).
 //!
 //! The one exception to "hf_ally is not touched": the comparison loads its 3.0 with `movsd xmm0, [rip + disp32]`. The
-//! disp32 is pointed at GAP here, in the loaded copy only; hf_ally's file, its 3.0 (used elsewhere) and its hooks stay as
+//! disp32 is pointed at a value of ours here, in the loaded copy only; hf_ally's file, its 3.0 (used elsewhere) and its hooks stay as
 //! they are. The place is found by its instructions, must be the only match and must load exactly 3.0, otherwise nothing
 //! is written and hf_ally keeps its 3 s. Done from a thread a few seconds after start-up, when every mod is loaded and
 //! long before a battle.
+//!
+//! v1.38.46: a disp32 reaches 2 GB. The value used to be a static of this DLL, and in about a third of the starts Windows
+//! had loaded the two DLLs further apart ("hf_ally is loaded too far away", every series of the 27/12 test loop). It now
+//! has its own small page, reserved next to hf_ally.
 
 use windows_sys::Win32::Foundation::{CloseHandle, INVALID_HANDLE_VALUE};
 use windows_sys::Win32::System::Diagnostics::ToolHelp::{
     CreateToolhelp32Snapshot, Module32FirstW, Module32NextW, MODULEENTRY32W, TH32CS_SNAPMODULE,
 };
-use windows_sys::Win32::System::Memory::{VirtualProtect, PAGE_EXECUTE_READWRITE};
+use windows_sys::Win32::System::Memory::{
+    VirtualAlloc, VirtualFree, VirtualProtect, MEM_COMMIT, MEM_RELEASE, MEM_RESERVE, PAGE_EXECUTE_READWRITE, PAGE_READWRITE,
+};
 
 /// hf_ally's own time between two allies (s).
 const STOCK: f64 = 3.0;
@@ -24,8 +30,23 @@ const BEFORE: [u8; 21] = [
 /// ucomisd xmm0, xmm1; ja
 const AFTER: [u8; 6] = [0x66, 0x0f, 0x2e, 0xc1, 0x0f, 0x87];
 
-/// The value hf_ally reads instead of its 3.0. Written once, before the code points at it.
-static mut GAP: f64 = STOCK;
+/// Windows reserves memory on 64 KB boundaries.
+const GRAIN: usize = 0x1_0000;
+/// How far from hf_ally a page is looked for: well inside the 2 GB a disp32 can reach.
+const REACH: usize = 0x7000_0000;
+
+/// Addresses to try for a page, nearest first, on both sides of the module [base, base + size).
+fn places(base: usize, size: usize) -> impl Iterator<Item = usize> {
+    let (below, above) = (base & !(GRAIN - 1), (base + size + GRAIN - 1) & !(GRAIN - 1));
+    (1..REACH / GRAIN).flat_map(move |i| [below.checked_sub(i * GRAIN), above.checked_add((i - 1) * GRAIN)]).flatten().filter(|&a| a >= GRAIN)
+}
+
+/// A free page near the module. It holds the value hf_ally reads instead of its 3.0 and is never freed once in use.
+unsafe fn page_near(base: usize, size: usize) -> Option<*mut f64> {
+    places(base, size)
+        .map(|at| VirtualAlloc(at as *const _, 4096, MEM_RESERVE | MEM_COMMIT, PAGE_READWRITE) as *mut f64)
+        .find(|page| !page.is_null())
+}
 
 unsafe fn read<T: Copy>(address: usize) -> T {
     (address as *const T).read_unaligned()
@@ -88,13 +109,15 @@ unsafe fn apply(gap: f64) -> Result<(), String> {
     if constant < base || constant + 8 > base + size || read::<f64>(constant) != STOCK {
         return Err("the expected 3.0 is not there (another hf_ally version?)".into());
     }
-    let slot = std::ptr::addr_of_mut!(GAP);
-    slot.write_volatile(gap);
-    let disp = i32::try_from(slot as i64 - (place as i64 + 4)).map_err(|_| "hf_ally is loaded too far away".to_string())?;
+    let slot = page_near(base, size).ok_or("no free memory near hf_ally")?;
+    slot.write_volatile(gap); // written before the code points at it
     let mut old = 0;
-    if VirtualProtect(place as *const _, 4, PAGE_EXECUTE_READWRITE, &mut old) == 0 {
+    let disp = i32::try_from(slot as i64 - (place as i64 + 4));
+    let writable = disp.is_ok() && VirtualProtect(place as *const _, 4, PAGE_EXECUTE_READWRITE, &mut old) != 0;
+    let (Ok(disp), true) = (disp, writable) else {
+        VirtualFree(slot as *mut _, 0, MEM_RELEASE);
         return Err("its code could not be made writable".into());
-    }
+    };
     (place as *mut i32).write_unaligned(disp);
     VirtualProtect(place as *const _, 4, old, &mut old);
     Ok(())
@@ -115,4 +138,36 @@ pub fn install(gap: f32) {
             Err(error) => log::warn!("hf_elite_pilots: ALLYGAP not applied, hf_ally keeps its 3 s between two allies: {error}"),
         }
     });
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    /// Every place tried is on a 64 KB boundary, outside the module and within reach of a disp32 from anywhere in it.
+    #[test]
+    fn places_are_in_reach() {
+        for (base, size) in [(0x7ff8_1234_0000_usize, 0x23_4000_usize), (0x1_8000_0000, 0x10_0000), (0x40_0000, 0x5_0000)] {
+            let mut n = 0;
+            for at in places(base, size) {
+                assert!(at % GRAIN == 0 && (at + GRAIN <= base || at >= base + size));
+                assert!(i32::try_from(at as i64 - base as i64).is_ok() && i32::try_from(at as i64 - (base + size) as i64).is_ok());
+                n += 1;
+            }
+            assert!(n > 1000);
+        }
+    }
+
+    /// The page really is found next to a loaded module (this test program) and holds its value.
+    #[test]
+    fn page_is_found_near_a_module() {
+        unsafe {
+            let base = windows_sys::Win32::System::LibraryLoader::GetModuleHandleW(std::ptr::null()) as usize;
+            let page = page_near(base, 0x100_0000).expect("a free page");
+            page.write_volatile(0.5);
+            assert_eq!(page.read_volatile(), 0.5);
+            assert!(i32::try_from(page as i64 - base as i64).is_ok());
+            VirtualFree(page as *mut _, 0, MEM_RELEASE);
+        }
+    }
 }

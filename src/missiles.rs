@@ -173,10 +173,31 @@ pub(crate) unsafe fn plates(target: usize, now: f64) -> u32 {
 /// v1.35.3 (Stereosourcil, 18/12 17:14 log combat 2 +105.9 s: A1 lost 18 % to the missile A2 had launched 3 s before,
 /// A1 about 120 u off A2's line to its target): no launch while the player's ship or another ally is within
 /// FRIEND_LINE u (+ half its size) of the straight line from the ship to its target.
-const FRIEND_LINE: f32 = 200.0;
+/// v1.38.47 (Stereosourcil, 27/12 11:47 log, last battle: A1 lost 17 % and burned, hit by A2's missile 4 s after its launch;
+/// A1 was 237 u off the line, 22 u over the limit, and moving): 200 -> 300, now and where the friend will be when the
+/// missile gets level with it.
+const FRIEND_LINE: f32 = 300.0;
+/// The missile reaches a friend `along` u down the line after about FRIEND_START + along / FRIEND_SPEED s; the friend's
+/// motion is followed for that long, up to FRIEND_AHEAD_MAX s.
+const FRIEND_START: f32 = 0.8;
+const FRIEND_SPEED: f32 = 300.0;
+const FRIEND_AHEAD_MAX: f32 = 3.0;
 /// Seconds between two "friend in the line" MSAVE lines per ship.
 const FRIEND_LOG_GAP: f64 = 3.0;
 static FRIEND_LOGGED: Mutex<Option<HashMap<usize, f64>>> = Mutex::new(None);
+
+/// Smallest distance (u) to the line of fire (unit `u`) of a friend at `d` from the launcher, `along` u down that line,
+/// moving at `v`, until the missile is level with it. 0 when it crosses the line meanwhile.
+fn line_gap(d: (f32, f32), v: (f32, f32), u: (f32, f32), along: f32) -> f32 {
+    let ahead = (FRIEND_START + along.max(0.0) / FRIEND_SPEED).min(FRIEND_AHEAD_MAX);
+    let now = d.0 * u.1 - d.1 * u.0;
+    let then = now + (v.0 * u.1 - v.1 * u.0) * ahead;
+    if now * then < 0.0 {
+        0.0
+    } else {
+        now.abs().min(then.abs())
+    }
+}
 
 /// The player's ship or another ally near the segment from `ship` to `target`, if any.
 unsafe fn friend_on_path(ship: usize, target: usize) -> Option<usize> {
@@ -204,7 +225,8 @@ unsafe fn friend_on_path(ship: usize, target: usize) -> Option<usize> {
         }
         let r = read::<f32>(f + OFF_RADIUS).clamp(0.0, 600.0);
         let r = if r.is_finite() { r } else { 0.0 };
-        if (dx * uy - dy * ux).abs() < FRIEND_LINE + 0.5 * r {
+        let v = body_velocity(f).unwrap_or((0.0, 0.0));
+        if line_gap((dx, dy), v, (ux, uy), along) < FRIEND_LINE + 0.5 * r {
             return Some(f);
         }
     }
@@ -405,5 +427,31 @@ pub unsafe fn cap_tick(ship: usize, now: f64) {
                 log::info!("hf_elite_pilots: CAP {ship:#x} t {now:.2}: ally {target:#x} already followed by {limit} missiles: held");
             }
         }
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    /// 27/12 11:47 log, t 438.58: A2 at 900,-1616 fires at -928,-1895 with A1 at 619,-1899 moving at -24,-8.
+    #[test]
+    fn friend_of_27_12_holds_the_launch() {
+        let (lx, ly) = (-928.0f32 - 900.0, -1895.0f32 + 1616.0);
+        let len = lx.hypot(ly);
+        let u = (lx / len, ly / len);
+        let d = (619.0 - 900.0, -1899.0 + 1616.0);
+        let along = d.0 * u.0 + d.1 * u.1;
+        let gap = line_gap(d, (-24.0, -8.0), u, along);
+        assert!(gap > 215.0 && gap < FRIEND_LINE, "{gap}");
+    }
+
+    #[test]
+    fn a_friend_moving_onto_the_line_counts() {
+        let u = (1.0, 0.0);
+        assert!(line_gap((600.0, 500.0), (0.0, 0.0), u, 600.0) > 499.0);
+        assert!(line_gap((600.0, 500.0), (0.0, -100.0), u, 600.0) < 230.0);
+        assert_eq!(line_gap((600.0, 200.0), (0.0, -100.0), u, 600.0), 0.0);
+        assert!(line_gap((600.0, 500.0), (0.0, 100.0), u, 600.0) > 499.0);
     }
 }

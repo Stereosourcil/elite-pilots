@@ -165,6 +165,9 @@ pub(crate) struct Config {
     pub(crate) heavy_calibre_key: i32,
     /// v1.38.22: an allied ship with 180 mm guns (heavy_calibre_key) targets the biggest enemy (biggun.rs).
     pub(crate) big_guns_big_targets: bool,
+    /// v1.38.48: an ally fires its special shell only at the right target: armour piercing at this many armour plates or
+    /// more, proximity below (specialammo.rs); 0 = off.
+    pub(crate) special_ammo_armor: u32,
     /// v1.38.25: an allied ship with bombs and no gun above 37 mm targets the most armoured enemy and leaves once its
     /// bombs are gone (bombers.rs).
     pub(crate) light_bombers: bool,
@@ -382,6 +385,7 @@ impl Default for Config {
             over_top_armor_max: 0.25,
             heavy_calibre_key: 25,
             big_guns_big_targets: true,
+            special_ammo_armor: 10,
             light_bombers: true,
             light_guns_vs_missiles: true,
             light_gun_missile_distance: 500.0,

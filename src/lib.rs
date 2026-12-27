@@ -36,6 +36,8 @@ mod foes;
 mod biggun;
 mod bombers;
 mod slow;
+mod volley;
+mod specialammo;
 mod missilegun;
 mod sprinthold;
 mod autopilot;
@@ -223,6 +225,14 @@ unsafe extern "C" fn on_steer(creature: usize) {
         && !LOGGED_PANIC.swap(true, Ordering::Relaxed)
     {
         log::error!("hf_elite_pilots: a panic was caught in the missile gun rule and ignored");
+    }
+    // v1.38.48: the special shell of an ally only at the target it suits (after the target choice above)
+    if specialammo::enabled()
+        && allied_ai(creature)
+        && catch_unwind(AssertUnwindSafe(|| specialammo::tick(creature, read::<f64>(CLOCK)))).is_err()
+        && !LOGGED_PANIC.swap(true, Ordering::Relaxed)
+    {
+        log::error!("hf_elite_pilots: a panic was caught in the special ammo rule and ignored");
     }
     if sprinthold::enabled()
         && allied_ai(creature)
@@ -418,6 +428,8 @@ unsafe extern "C" fn init() -> bool {
             config.heavy_calibre_key
         );
     }
+    specialammo::configure(config.special_ammo_armor);
+    log::info!("hf_elite_pilots: SHELL special shells of the allies: armour piercing at {} armour plates or more, proximity below (0 = off)", config.special_ammo_armor);
     bombers::configure(config.light_bombers);
     log::info!("hf_elite_pilots: BOMBERS allies with bombs and no gun above 37 mm target the most armoured enemy and leave once the bombs are gone: {}", config.light_bombers);
     missilegun::configure(

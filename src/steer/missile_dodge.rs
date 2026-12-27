@@ -170,6 +170,16 @@ pub(crate) const STRAY_SIDE_MIN: f32 = 10.0;
 /// side at impact: held to its own side, it braked to 17 u/s and was hit on the path). When the ship will be at least
 /// this far (u) on the other side at impact, its slide included, it goes on to that side instead of braking back.
 pub(crate) const STRAY_CARRY_MIN: f32 = 30.0;
+/// v1.38.47 (Stereosourcil, 27/12 11:47 log, last battle: A1 at y -1917, an ally's missile due to pass 100 u under it; high
+/// up every dodge was turned downward and the ceiling pushed down too, so A1 dived 220 u into the path, -17 % and on
+/// fire): an unlocked missile whose own-side dodge points up at least this much passes under the ship. Above the
+/// ceiling limit the ship then stays level until it has passed (STRAYLVL), unless a locked missile is due within
+/// STRAY_LEVEL_LOCKED s.
+pub(crate) const STRAY_UNDER_UP: f32 = -0.5;
+pub(crate) const STRAY_LEVEL_LOCKED: f32 = 2.0;
+/// Sinking faster than this (u/s), the level course leans up by STRAY_LEVEL_LIFT to stop the fall.
+pub(crate) const STRAY_LEVEL_SINK: f32 = 10.0;
+pub(crate) const STRAY_LEVEL_LIFT: f32 = 0.5;
 /// v1.35.3: a friendly missile is dodged like a stray, except the ship's own launch of the last this many seconds while
 /// it is within ALLIED_MISSILE_OWN_DISTANCE u.
 pub(crate) const ALLIED_MISSILE_OWN_SECONDS: f64 = 0.5;
@@ -451,6 +461,7 @@ pub(super) unsafe fn rule_missile_sidestep(ctx: &mut Steer) {
     // (seconds to impact, flight direction x/y, sidestep x/y) of each missile within range
     let mut breaks: Vec<(f32, f32, f32, f32, f32)> = Vec::new();
     let mut flipped = 0u32;
+    let mut stray_under = false;
     let foes_mid = if foes.is_empty() {
         (f32::NAN, f32::NAN)
     } else {
@@ -593,6 +604,9 @@ pub(super) unsafe fn rule_missile_sidestep(ctx: &mut Steer) {
                 // v1.35.2: a side kept against a straight missile is never flipped across its path below; into the
                 // ground or the ceiling it only loses its vertical part (with some sideways part left).
                 let keep_side = unlocked_side.is_some_and(|u| u.2 != 0.0);
+                if keep_side && ny < STRAY_UNDER_UP && time_to_hit < STRAY_HORIZON {
+                    stray_under = true;
+                }
                 if keep_side {
                     if ((sy > -500.0 && ny > 0.0) || ((sy < CEILING_Y || early_ly < MISSILE_UP_LIMIT_Y) && ny < -0.2)) && nx.abs() >= 0.3 {
                         (nx, ny) = (nx.signum(), 0.0);
@@ -680,6 +694,7 @@ pub(super) unsafe fn rule_missile_sidestep(ctx: &mut Steer) {
     ctx.missile_urgency = missile_urgency;
     ctx.missiles_tracking = missiles_tracking;
     ctx.strays = strays;
+    ctx.stray_under = stray_under;
     ctx.loose = loose;
     ctx.chase = chase;
     ctx.msoon = msoon;
@@ -2469,6 +2484,43 @@ pub(super) unsafe fn rule_missile_guard(ctx: &mut Steer) {
     ctx.mguard = mguard;
 }
 
+/// The level course (same length) of a ship over a missile's path: its own way along x, else the way it moves, never
+/// toward a side edge without room. `None` when the course does not go down and the ship does not sink.
+fn level_course(nx: f32, ny: f32, sx: f32, vx: f32, vy: f32) -> Option<(f32, f32)> {
+    let n = nx.hypot(ny);
+    let sinking = vy > STRAY_LEVEL_SINK;
+    if !(n.is_finite() && n > 1.0e-3) || !(ny > 0.0 || sinking) {
+        return None;
+    }
+    let mut dir = if nx.abs() > 0.3 * n {
+        nx.signum()
+    } else if vx.abs() > 20.0 {
+        vx.signum()
+    } else {
+        -sx.signum()
+    };
+    if ARENA_X - sx * dir < DODGE_WALL_MIN {
+        dir = -dir;
+    }
+    let up = if sinking { STRAY_LEVEL_LIFT } else { 0.0 };
+    let d = 1.0f32.hypot(up);
+    Some((dir / d * n, -up / d * n))
+}
+
+pub(super) unsafe fn rule_stray_level(ctx: &mut Steer) {
+    // 51b. v1.38.47, STRAYLVL (see STRAY_UNDER_UP): high up, no dive across a missile passing under the ship.
+    let mut stray_level = false;
+    let locked_soon = ctx.msoon.is_some_and(|m| m.5 < STRAY_LEVEL_LOCKED);
+    if ctx.stray_under && ctx.ly < CEILING_Y && !ctx.leaving && !locked_soon {
+        if let Some((x, y)) = level_course(ctx.nx, ctx.ny, ctx.sx, ctx.vel_x, ctx.vel_y) {
+            (ctx.nx, ctx.ny) = (x, y);
+            stray_level = true;
+        }
+    }
+    ctx.ctrace.push(("straylvl", ctx.nx, ctx.ny));
+    ctx.stray_level = stray_level;
+}
+
 pub(super) unsafe fn rule_own_missile_guard(ctx: &mut Steer) {
     let creature = ctx.creature;
     let sx = ctx.sx;
@@ -2513,4 +2565,23 @@ pub(super) unsafe fn rule_own_missile_guard(ctx: &mut Steer) {
     ctx.ny = ny;
     ctx.nx = nx;
     ctx.ownm = ownm;
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    /// 27/12 11:47 log, A1 over an ally's missile: course -0.46 +0.89 at y -1917, then the fall already started.
+    #[test]
+    fn no_dive_over_a_passing_missile() {
+        let (x, y) = level_course(-0.46, 0.89, 431.0, -108.0, -1.0).unwrap();
+        assert!(x < -0.9 && y == 0.0);
+        let (x, y) = level_course(-0.54, 0.84, 313.0, -116.0, 79.0).unwrap();
+        assert!(x < -0.8 && y < -0.3);
+        // already level or climbing: left alone
+        assert!(level_course(-1.0, -0.1, 431.0, -108.0, -1.0).is_none());
+        // no run into the side edge
+        assert!(level_course(0.9, 0.4, 1400.0, 50.0, 0.0).unwrap().0 < 0.0);
+        assert!(level_course(-0.9, 0.4, -1400.0, -50.0, 0.0).unwrap().0 > 0.0);
+    }
 }

@@ -893,7 +893,7 @@ pub(super) unsafe fn rule_sprint(ctx: &mut Steer) {
             if m.len() > 64 && !m.contains_key(&creature) {
                 m.clear();
             }
-            if sprint_on && threat_now && !mbeam && !last_break && !mguard && !gguard && !ground && n.is_finite() && n > 1.0e-3 {
+            if sprint_on && threat_now && !mbeam && !last_break && !mguard && !gguard && !ground && ctx.volley.is_none() && n.is_finite() && n > 1.0e-3 {
                 if let Some(&(t0, px_, py_)) = m.get(&creature) {
                     let dt = (now_s - t0) as f32;
                     if dt > 0.0 && dt < 0.5 {

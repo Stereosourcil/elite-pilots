@@ -1,4 +1,4 @@
-Elite Pilots (hf_elite_pilots) 1.38.44 - comportements des alliés IA pour HighFleet (Steam 1.163)
+Elite Pilots (hf_elite_pilots) 1.38.49 - comportements des alliés IA pour HighFleet (Steam 1.163)
 ==========================================================================
 
 Nécessite hf_ally (sans lui il n'y a pas d'alliés en combat) ; ne touche pas
@@ -2127,6 +2127,11 @@ behavior.json :
                           canons. Si un ennemi est à moins de 450 u, il vise le
                           plus proche, jusqu'à ce qu'il soit à plus de 550 u.
                           false = le plus proche, comme les autres alliés.
+  special_ammo_armor      nombre (défaut 10, 1.38.48) : un allié ne tire sa
+                          munition spéciale que sur la cible qui convient :
+                          perforant à partir de tant de plaques de blindage,
+                          proximité en dessous. Sinon, obus normaux.
+                          0 = règle coupée.
   light_bombers           true/false (défaut true, 1.38.25) : un allié qui a des
                           bombes et aucun canon au-dessus de 37 mm vise l'ennemi
                           qui a le plus de plaques de blindage (sinon le plus
@@ -3157,3 +3162,38 @@ Résultat 1.26.2 (log 15/12 17:11, 30 combats, même comportement que 1.26.1) : 
   - hf_hee 0.13.6 ne se chargeait pas avec Elite Pilots : les deux mods modifiaient le même test de
     portée des canons. Elite Pilots agit maintenant juste avant et laisse ce test intact.
   - Le tir à longue portée des alliés (ally_long_range) ne change pas.
+
+1.38.45 (27/12) - Un seul côté par salve
+  - Correction du 27/12 : sous des roquettes, les deux alliés changeaient plusieurs fois de côté,
+    perdaient leur vitesse et étaient touchés.
+  - L'allié garde maintenant le même côté pendant toute la salve. Il n'en change que pour un mur, le
+    sol, le plafond ou un missile.
+  - Il réagit dès le départ des roquettes (avant : environ 1,4 s plus tard). Il part en travers de
+    leur ligne, à l'opposé de sa glissade s'il en a le temps.
+  - Il ne fonce plus sur un ennemi (STRIKE) tant que des obus ou des roquettes vont le toucher.
+  - Lignes VOLLEY dans le log.
+
+1.38.46 (27/12) - Délai entre deux alliés
+  - Le délai de 0,5 s entre deux alliés (ally_gap_seconds) n'était pas toujours appliqué : selon le
+    démarrage du jeu, ils arrivaient à 3 s d'écart. Il devrait maintenant l'être à chaque démarrage.
+
+1.38.47 (27/12) - Missiles entre alliés
+  - Dernier combat du 27/12 (11:58) : un allié a été touché par le missile de l'autre allié (-17 % et
+    un feu). Il volait très haut et a plongé en travers de la trajectoire.
+  - Un allié ne tire plus de missile si toi ou un autre allié êtes à moins de 300 de sa ligne de tir
+    (avant : 200), en comptant votre déplacement le temps que le missile arrive.
+  - Très haut, un allié ne plonge plus quand un missile qui ne le vise pas va passer sous lui : il
+    reste à sa hauteur jusqu'à ce qu'il soit passé (STRAYLVL dans les lignes COURSE).
+
+1.38.48 (27/12) - Munition spéciale seulement sur la bonne cible
+  - Des alliés tiraient des obus de proximité sur des cibles lourdes : le type d'obus est tiré au sort
+    à leur arrivée, sans tenir compte de la cible.
+  - Le tirage au sort reste, et chaque allié n'a toujours qu'une munition spéciale. Mais il ne s'en sert
+    que sur la cible qui convient : perforant à partir de 10 plaques de blindage, proximité en dessous.
+    Sur les autres cibles, il tire des obus normaux.
+  - Réglage special_ammo_armor. Lignes SHELL dans le log.
+
+1.38.49 (27/12) - Compatibilité avec hf_shipworks_extended
+  - Avec ce mod, le bouton Artillerie pouvait rester sans effet : les deux mods modifiaient la même
+    instruction du jeu. Elite Pilots intercepte maintenant le clic juste avant, à un endroit que
+    l'autre mod ne touche pas.

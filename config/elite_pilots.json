@@ -88,6 +88,7 @@
   "over_top_armor_max": 0.25,
   "heavy_calibre_key": 25,
   "big_guns_big_targets": true,
+  "special_ammo_armor": 10,
   "light_bombers": true,
   "light_guns_vs_missiles": true,
   "light_gun_missile_distance": 500.0,

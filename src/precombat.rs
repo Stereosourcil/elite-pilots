@@ -6,8 +6,10 @@
 //! (0x14012f120), the SomethingInputTask entry (0x14018dbf0), the pre-combat builder seams and the render seam, so
 //! this module uses two *other* sites:
 //! * the CALL to SomethingInputTask in FrameFunc (0x1401a8ec2): per-frame tick on the game thread;
-//! * the CALL to ClickFunc in GUI::_HandleClick (0x14012d168): our buttons' clicks are handled and swallowed there,
-//!   every other click goes on to ClickFunc (and to hf_ally's entry hook) unchanged.
+//! * GUI::_HandleClick just before it calls ClickFunc (0x14012d15f): our buttons' clicks are handled and swallowed
+//!   there, every other click goes on to ClickFunc (and to hf_ally's entry hook) unchanged. v1.38.49: the call itself
+//!   (0x14012d168) is left alone, hf_shipworks_extended replaces it without looking at its bytes; hf_coop hooks
+//!   0x14012d157 and resumes at our site.
 
 use std::sync::atomic::{AtomicBool, AtomicU64, AtomicUsize, Ordering};
 use std::sync::Mutex;
@@ -57,10 +59,13 @@ const BG_MINUS_ONE: usize = 0x1_4035_24ec; // f32 -1.0
 const FRAME_SITE: usize = 0x1_401a_8ec2;
 const FRAME_SITE_BYTES: [u8; 5] = [0xe8, 0x29, 0x4d, 0xfe, 0xff];
 const INPUT_TASK: usize = 0x1_4018_dbf0;
-/// GUI::_HandleClick: `call ClickFunc` (rcx ctx, rdx gui, r8d button, xmm3 value). Its return value is unused.
-const CLICK_SITE: usize = 0x1_4012_d168;
-const CLICK_SITE_BYTES: [u8; 5] = [0xe8, 0xb3, 0x1f, 0x00, 0x00];
-const CLICK_FUNC: usize = 0x1_4012_f120;
+/// GUI::_HandleClick, the ClickFunc arguments: `mov r8d, esi` (button); `mov rdx, rbx` (gui); `mov rcx, rdi`. xmm3 is
+/// already loaded. No jump of the function lands inside.
+const CLICK_SITE: usize = 0x1_4012_d15f;
+const CLICK_SITE_BYTES: [u8; 9] = [0x44, 0x8b, 0xc6, 0x48, 0x8b, 0xd3, 0x48, 0x8b, 0xcf];
+/// `mov al, 1` right after the ClickFunc call: the click is done.
+const CLICK_DONE: usize = 0x1_4012_d16d;
+const CLICK_DONE_BYTES: [u8; 2] = [0xb0, 0x01];
 
 // ---- Object offsets ----
 const OFF_ACTIVE: usize = 0x48; // Node::state: 0 hidden, 2 shown, 1 removed/dying
@@ -568,7 +573,7 @@ unsafe fn tick() {
 }
 
 // ---- Clicks ----
-/// Called from the ClickFunc call site with the clicked element; true = it was one of ours (ClickFunc skipped).
+/// Called just before the ClickFunc call with the clicked element; true = it was one of ours (ClickFunc skipped).
 unsafe extern "C" fn on_click(gui: usize, button: usize) -> bool {
     match std::panic::catch_unwind(std::panic::AssertUnwindSafe(|| click(gui, button))) {
         Ok(ours) => ours,
@@ -617,6 +622,30 @@ unsafe fn check(name: &str, address: usize, expected: &[u8]) -> Result<(), Strin
     Ok(())
 }
 
+/// The click detour up to the jump back to the game: call `handler`, leave to CLICK_DONE when it returns true, else
+/// replay the replaced instructions.
+fn click_code(handler: u64) -> Vec<u8> {
+    let mut code: Vec<u8> = vec![
+        0x48, 0x83, 0xec, 0x30, // sub rsp, 0x30 (shadow space + xmm3)
+        0xf3, 0x0f, 0x7f, 0x5c, 0x24, 0x20, // movdqu [rsp+0x20], xmm3
+        0x48, 0x89, 0xd9, // mov rcx, rbx (gui)
+        0x89, 0xf2, // mov edx, esi (button)
+        0x48, 0xb8, // mov rax, handler
+    ];
+    code.extend_from_slice(&handler.to_le_bytes());
+    code.extend_from_slice(&[
+        0xff, 0xd0, // call rax
+        0xf3, 0x0f, 0x6f, 0x5c, 0x24, 0x20, // movdqu xmm3, [rsp+0x20]
+        0x48, 0x83, 0xc4, 0x30, // add rsp, 0x30
+        0x84, 0xc0, // test al, al
+        0x74, 0x0e, // jz +14: not ours
+        0xff, 0x25, 0x00, 0x00, 0x00, 0x00, // jmp [rip]: CLICK_DONE
+    ]);
+    code.extend_from_slice(&(CLICK_DONE as u64).to_le_bytes());
+    code.extend_from_slice(&CLICK_SITE_BYTES);
+    code
+}
+
 pub unsafe fn install(session: &mut PatchSession) -> Result<(), String> {
     check("gui new", GUI_NEW, &GUI_NEW_PROLOGUE)?;
     check("gui ctor", GUI_CTOR, &GUI_CTOR_PROLOGUE)?;
@@ -627,7 +656,8 @@ pub unsafe fn install(session: &mut PatchSession) -> Result<(), String> {
     check("gui reset", GUI_RESET, &GUI_RESET_PROLOGUE)?;
     check("linked object", LINKED_OBJECT, &LINKED_OBJECT_PROLOGUE)?;
     check("FrameFunc input call", FRAME_SITE, &FRAME_SITE_BYTES)?;
-    check("HandleClick ClickFunc call", CLICK_SITE, &CLICK_SITE_BYTES)?;
+    check("HandleClick click", CLICK_SITE, &CLICK_SITE_BYTES)?;
+    check("HandleClick end", CLICK_DONE, &CLICK_DONE_BYTES)?;
 
     // Frame: our tick, then the original call. At a call site RSP is 16-byte aligned, as patchy's saver wants.
     let mut t = Trampoline::new();
@@ -636,37 +666,51 @@ pub unsafe fn install(session: &mut PatchSession) -> Result<(), String> {
     t.relative_jump(FRAME_SITE + FRAME_SITE_BYTES.len());
     session.detour_trampoline(FRAME_SITE, FRAME_SITE_BYTES.len(), t).map_err(|e| e.to_string())?;
 
-    // Click: ask on_click(gui = rdx, button = r8); if it says "ours", skip ClickFunc. ClickFunc's arguments
-    // (rcx, rdx, r8, r9 and the float in xmm3) are saved around our call and handed on unchanged.
-    let mut code: Vec<u8> = vec![
-        0x51, // push rcx
-        0x52, // push rdx
-        0x41, 0x50, // push r8
-        0x41, 0x51, // push r9
-        0x48, 0x83, 0xec, 0x30, // sub rsp, 0x30 (shadow space + xmm3 slot, stays 16-aligned)
-        0xf3, 0x0f, 0x7f, 0x5c, 0x24, 0x20, // movdqu [rsp+0x20], xmm3
-        0x48, 0x89, 0xd1, // mov rcx, rdx (gui)
-        0x4c, 0x89, 0xc2, // mov rdx, r8 (button)
-        0x48, 0xb8, // mov rax, on_click
-    ];
-    code.extend_from_slice(&(on_click as *const () as u64).to_le_bytes());
-    code.extend_from_slice(&[
-        0xff, 0xd0, // call rax
-        0xf3, 0x0f, 0x6f, 0x5c, 0x24, 0x20, // movdqu xmm3, [rsp+0x20]
-        0x48, 0x83, 0xc4, 0x30, // add rsp, 0x30
-        0x41, 0x59, // pop r9
-        0x41, 0x58, // pop r8
-        0x5a, // pop rdx
-        0x59, // pop rcx
-        0x84, 0xc0, // test al, al
-        0x75, 0x0c, // jnz +12: ours, skip ClickFunc
-        0x48, 0xb8, // mov rax, ClickFunc
-    ]);
-    code.extend_from_slice(&(CLICK_FUNC as u64).to_le_bytes());
-    code.extend_from_slice(&[0xff, 0xd0]); // call rax
+    // Click: ask on_click(gui = rbx, button = esi); if it says "ours", skip ClickFunc. Only xmm3 is live here, and RSP
+    // is 16-byte aligned (one push + 0x20 in the prologue).
     let mut t = Trampoline::new();
-    t.bytes(&code);
+    t.bytes(&click_code(on_click as *const () as u64));
     t.absolute_jump(CLICK_SITE + CLICK_SITE_BYTES.len());
     session.detour_trampoline(CLICK_SITE, CLICK_SITE_BYTES.len(), t).map_err(|e| e.to_string())?;
     Ok(())
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    /// Runs the detour's code inside a small function that sets rbx, esi and xmm3 like the game, with CLICK_DONE's jump
+    /// pointed at an "ours" exit: right arguments, right way out, xmm3 kept for ClickFunc.
+    #[test]
+    fn click_detour_takes_the_right_exit() {
+        use windows_sys::Win32::System::Memory::{VirtualAlloc, MEM_COMMIT, MEM_RESERVE, PAGE_EXECUTE_READWRITE};
+        unsafe extern "C" fn handler(gui: usize, button: usize) -> bool {
+            std::arch::asm!("xorps xmm3, xmm3", out("xmm3") _);
+            button == 1 && *((gui + 0xa80) as *const f32) == 1.0
+        }
+        let mut gui = vec![0f32; 0xb00 / 4];
+        unsafe {
+            let page = VirtualAlloc(std::ptr::null(), 4096, MEM_COMMIT | MEM_RESERVE, PAGE_EXECUTE_READWRITE) as usize;
+            assert!(page != 0);
+            // push rbx; push rsi; sub rsp, 0x28; mov rbx, rcx; mov esi, edx; movss xmm3, [rbx+0xa80]
+            let mut code: Vec<u8> = vec![0x53, 0x56, 0x48, 0x83, 0xec, 0x28, 0x48, 0x89, 0xcb, 0x89, 0xd6];
+            code.extend_from_slice(&[0xf3, 0x0f, 0x10, 0x9b, 0x80, 0x0a, 0x00, 0x00]);
+            let mut detour = click_code(handler as *const () as u64);
+            let exit = [0x48, 0x83, 0xc4, 0x28, 0x5e, 0x5b, 0xc3]; // add rsp, 0x28; pop rsi; pop rbx; ret
+            let game = [&[0xf3, 0x0f, 0x2c, 0xc3][..], &exit[..]].concat(); // not ours: return xmm3 (cvttss2si)
+            let ours = (page + code.len() + detour.len() + game.len()) as u64;
+            let slot = detour.windows(8).position(|w| w == (CLICK_DONE as u64).to_le_bytes()).unwrap();
+            detour[slot..slot + 8].copy_from_slice(&ours.to_le_bytes());
+            code.extend_from_slice(&detour);
+            code.extend_from_slice(&game);
+            code.extend_from_slice(&[0xb8, 99, 0, 0, 0]); // ours: return 99
+            code.extend_from_slice(&exit);
+            std::ptr::copy_nonoverlapping(code.as_ptr(), page as *mut u8, code.len());
+            let run: extern "C" fn(usize, u32) -> u32 = std::mem::transmute(page);
+            gui[0xa80 / 4] = 1.0;
+            assert_eq!(run(gui.as_ptr() as usize, 1), 99);
+            gui[0xa80 / 4] = 7.0;
+            assert_eq!(run(gui.as_ptr() as usize, 1), 7);
+        }
+    }
 }

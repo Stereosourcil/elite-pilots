@@ -246,7 +246,7 @@ pub(super) unsafe fn rule_shell_sidestep(ctx: &mut Steer) {
                 let mut reuse: Option<(f32, f32, f32)> = None;
                 if let Ok(g) = LAUNCH.try_lock() {
                     if let Some(&(until, dx, dy, next, deg)) = g.as_ref().and_then(|m| m.get(&creature)) {
-                        if now < until && now < next && next - now <= SWERVE_EVAL_SECONDS as f64 {
+                        if now < until && now < next && next - now <= SWERVE_EVAL_SECONDS as f64 && !ctx.volley.is_some_and(|(hx, hy)| dx * hx + dy * hy < 0.0) {
                             reuse = Some((dx, dy, deg));
                         }
                     }
@@ -314,6 +314,7 @@ pub(super) unsafe fn rule_shell_sidestep(ctx: &mut Steer) {
                         room_along(sx, sy, dx, dy) >= LAUNCH_MIN_ROOM
                             && !(dy > 0.3 && sy > GROUND_FLOOR_Y - SLIDE_ROOM)
                             && !(dy < -0.3 && sy < DODGE_HIGH_Y)
+                            && !ctx.volley.is_some_and(|(hx, hy)| dx * hx + dy * hy < 0.0)
                     };
                     let toward = |dx: f32, dy: f32| group.map_or(false, |(gx_, gy_)| dx * gx_ + dy * gy_ > BEAM_FOES_COS) as u32;
                     // v0.95: where the heading takes the ship in SWERVE_FRIEND_SECONDS, within SWERVE_FRIEND_CLEAR of a
@@ -325,7 +326,9 @@ pub(super) unsafe fn rule_shell_sidestep(ctx: &mut Steer) {
                         friends.iter().any(|&(_, fx_, fy_, d)| d < SPACING_RANGE && (ox - fx_).hypot(oy - fy_) < SWERVE_FRIEND_CLEAR) as u32
                     };
                     // v1.3: against the side the shot anticipation holds (it makes the enemy guns lead wrong)
-                    let anti_dir = anticipate::held(creature, now);
+                    // v1.38.45: the side of the volley comes first, and no heading goes back on it
+                    let volley_dir = ctx.volley;
+                    let anti_dir = volley_dir.or_else(|| anticipate::held(creature, now));
                     let against = |dx: f32, dy: f32| -> u32 {
                         anti_dir.map_or(0, |(ax_, ay_)| (dx * ax_ + dy * ay_ < ANTICIPATE_SWERVE_COS) as u32)
                     };
@@ -820,6 +823,8 @@ pub(super) unsafe fn rule_shell_tap(ctx: &mut Steer) {
             } else if !shell_tap && next_ok {
                 if let Some((miss, t, dx, dy, lx, ly)) = worst {
                     let (dx, dy) = if anti_bad(dx, dy) && !anti_bad(-dx, -dy) && miss < radius * 0.5 { (-dx, -dy) } else { (dx, dy) };
+                    // v1.38.45: never against the side of the volley
+                    let (dx, dy) = if ctx.volley.is_some_and(|(hx, hy)| dx * hx + dy * hy < 0.0) { (-dx, -dy) } else { (dx, dy) };
                     if !anti_bad(dx, dy) && boost::tap(creature, now_t, SHELL_TAP_BOOST_SECONDS) {
                         boost::full_power(creature, now_t, SHELL_TAP_BOOST_SECONDS);
                         let v0 = vel_x * dx + vel_y * dy;
@@ -855,6 +860,142 @@ pub(super) unsafe fn rule_shell_tap(ctx: &mut Steer) {
     ctx.beam_shell = beam_shell;
 }
 
+/// v1.38.45, VOLLEY (see volley.rs): what comes at the ship, and the side held against it. Rockets leaving toward it
+/// start one at once: under full power, across their line.
+pub(super) unsafe fn rule_volley_start(ctx: &mut Steer) {
+    let creature = ctx.creature;
+    let (sx, sy) = (ctx.sx, ctx.sy);
+    let now = read::<f64>(CLOCK);
+    let Some((vx, vy)) = body_velocity(creature) else { return };
+    // a missile about to arrive: its rules have the course (rule_volley_hold lets go too)
+    if ctx.leaving || ctx.msoon.is_some_and(|m| m.5.is_finite() && m.5 < MBEAM_SECONDS) {
+        return;
+    }
+    let lane = ctx.radius + SHELL_TAP_MARGIN;
+    let horizon = fload(&SHELL_HORIZON);
+    if !(horizon > 0.0 && fload(&SHELL_WEIGHT) > 0.0) {
+        return;
+    }
+    let inc = {
+        let Ok(mut shells) = SHELLS.try_lock() else { return };
+        refresh_shells(&mut shells, now);
+        let shells = &*shells;
+        let rounds = shells.list.iter().enumerate().map(|(i, &(x, y, vx, vy))| {
+            let rocket = shells.rockets.get(i).copied().unwrap_or(false);
+            let from = || shells.owners.get(i).and_then(|&o| body_velocity(o)).unwrap_or((0.0, 0.0));
+            volley::Round { x, y, vx, vy, rocket: rocket.then(from) }
+        });
+        volley::incoming((sx, sy), (vx, vy), lane, horizon, ROCKET_HORIZON, rounds)
+    };
+    let mut side = volley::held(creature, now, inc.as_ref());
+    let bad = |x: f32, y: f32| volley_blocked(sx, sy, vy, x, y);
+    if let (Some((hx, hy)), Some(_)) = (side, inc.as_ref()) {
+        if bad(hx, hy) {
+            // the only change of side: a wall, the ground or the ceiling
+            side = (!bad(-hx, -hy)).then_some((-hx, -hy));
+            match side {
+                Some(d) => volley::take(creature, now, d),
+                None => volley::drop_side(creature),
+            }
+            if DEBUG_LOG.load(Ordering::Relaxed) {
+                log::info!("hf_elite_pilots: VOLLEY {creature:#x} t {now:.2} | {hx:+.2} {hy:+.2} blocked at {sx:.0} {sy:.0}, now {side:?}");
+            }
+        }
+    }
+    if let (None, Some(i)) = (side, inc.as_ref().filter(|i| i.launch)) {
+        let enemies = &ctx.enemy_pos;
+        let room = |x: f32, y: f32| {
+            let foe = enemies.iter().any(|&(ex, ey)| {
+                let (dx, dy) = (ex - sx, ey - sy);
+                let d = dx.hypot(dy);
+                d < VOLLEY_ENEMY_NEAR && dx * x + dy * y > 0.5 * d
+            });
+            if foe { 0.0 } else { dodge_room_along(sx, sy, x, y) }
+        };
+        side = volley::launch_side(i, (vx, vy), &bad, &room);
+        if let Some((dx, dy)) = side {
+            volley::take(creature, now, (dx, dy));
+            if DEBUG_LOG.load(Ordering::Relaxed) {
+                log::info!(
+                    "hf_elite_pilots: VOLLEY {creature:#x} t {now:.2} | {} rocket(s) leaving, first in {:.2} s, line {:+.2} {:+.2} | side {dx:+.2} {dy:+.2}, slide {:+.0} u/s",
+                    i.count, i.soonest, i.line.0, i.line.1, vx * dx + vy * dy
+                );
+            }
+        }
+    }
+    ctx.volley = side;
+    ctx.volley_in = inc;
+}
+
+/// No way there for a dodge: a side edge, the ground or the ceiling (as `anti_bad`).
+fn volley_blocked(sx: f32, sy: f32, vy: f32, x: f32, y: f32) -> bool {
+    (x > 0.3 && sx > ARENA_X - DODGE_WALL_MIN)
+        || (x < -0.3 && sx < -ARENA_X + DODGE_WALL_MIN)
+        || (y > 0.3 && down_blocked(sy, vy))
+        || (y < -0.3 && sy < DODGE_HIGH_Y)
+}
+
+/// v1.38.45: an enemy this close on a side makes it the worse one at a rocket launch.
+pub(crate) const VOLLEY_ENEMY_NEAR: f32 = 500.0;
+/// v1.38.45: at a rocket launch, boost until the ship crosses their line this fast (u/s).
+pub(crate) const VOLLEY_CROSS_SPEED: f32 = 100.0;
+
+/// v1.38.45: the course stays on the side of the volley. A volley of shells takes the side the course has when they
+/// come (as before); from then on nothing turns it round but a wall or a missile.
+pub(super) unsafe fn rule_volley_hold(ctx: &mut Steer) {
+    let creature = ctx.creature;
+    let missile_soon = ctx.msoon.is_some_and(|m| m.5.is_finite() && m.5 < MBEAM_SECONDS);
+    let n = ctx.nx.hypot(ctx.ny);
+    if ctx.leaving || !ctx.dodges || !(n.is_finite() && n > 1.0e-3) {
+        return;
+    }
+    if missile_soon {
+        // the missile rules have the course; the side is taken afresh after them
+        volley::drop_side(creature);
+        ctx.volley = None;
+        return;
+    }
+    let now = read::<f64>(CLOCK);
+    let (cx, cy) = (ctx.nx / n, ctx.ny / n);
+    let (vx, vy) = (ctx.vel_x, ctx.vel_y);
+    if ctx.volley.is_none() {
+        let Some(i) = ctx.volley_in.filter(|i| i.line != (0.0, 0.0)) else { return };
+        let (px, py) = (-i.line.1, i.line.0);
+        let lean = cx * px + cy * py;
+        let slide = vx * px + vy * py;
+        // a course along the line picks no side: the slide does
+        let s = if lean.abs() >= 0.3 || !slide.is_finite() { lean } else { slide };
+        let (dx, dy) = if s >= 0.0 { (px, py) } else { (-px, -py) };
+        let bad = |x: f32, y: f32| volley_blocked(ctx.sx, ctx.sy, vy, x, y);
+        let (dx, dy) = if bad(dx, dy) && !bad(-dx, -dy) { (-dx, -dy) } else { (dx, dy) };
+        if bad(dx, dy) {
+            return;
+        }
+        volley::take(creature, now, (dx, dy));
+        ctx.volley = Some((dx, dy));
+        if DEBUG_LOG.load(Ordering::Relaxed) {
+            log::info!(
+                "hf_elite_pilots: VOLLEY {creature:#x} t {now:.2} | {} round(s), first in {:.2} s, line {:+.2} {:+.2} | side {dx:+.2} {dy:+.2}, slide {:+.0} u/s",
+                i.count, i.soonest, i.line.0, i.line.1, vx * dx + vy * dy
+            );
+        }
+    }
+    let Some((hx, hy)) = ctx.volley else { return };
+    if cx * hx + cy * hy < volley::KEEP_COS {
+        ctx.nx = hx * n;
+        ctx.ny = hy * n;
+        ctx.volley_on = true;
+    }
+    if let Some(i) = ctx.volley_in {
+        boost::full_power(creature, now, 0.2);
+        if i.launch && vx * hx + vy * hy < VOLLEY_CROSS_SPEED {
+            boost::request_for_shot(creature, now);
+        }
+    }
+    let (nx, ny) = (ctx.nx, ctx.ny);
+    ctx.ctrace.push(("volley", nx, ny));
+}
+
 pub(super) unsafe fn rule_close_gun_guard(ctx: &mut Steer) {
     let sx = ctx.sx;
     let sy = ctx.sy;
@@ -878,7 +1019,7 @@ pub(super) unsafe fn rule_close_gun_guard(ctx: &mut Steer) {
                 // v1.23.2: the side the ship slides to across the gun line (see CLOSE_GUN_SLIDE), else the side the
                 // course already leans to; dead ahead: right
                 let slide = if vel_x.is_finite() && vel_y.is_finite() { vel_x * uy - vel_y * ux } else { 0.0 };
-                let side = if slide.abs() >= CLOSE_GUN_SLIDE {
+                let side = if slide.abs() >= CLOSE_GUN_SLIDE && !ctx.volley_on {
                     if slide > 0.0 { 1.0 } else { -1.0 }
                 } else if cx * uy - cy * ux > 0.0 {
                     1.0

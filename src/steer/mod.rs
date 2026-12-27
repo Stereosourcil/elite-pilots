@@ -552,6 +552,8 @@ pub(super) struct Steer {
     pub(super) missile_urgency: f32,
     pub(super) missiles_tracking: u32,
     pub(super) strays: u32,
+    /// v1.38.47: an unlocked missile is about to pass under the ship (its own side is above the path).
+    pub(super) stray_under: bool,
     pub(super) loose: u32,
     pub(super) chase: Option<(f32, f32, f32)>,
     pub(super) msoon: Option<(usize, f32, f32, f32, f32, f32)>,
@@ -745,6 +747,10 @@ pub(super) struct Steer {
     // rule_crowd_boost
     pub(super) crowd_boost: bool,
     pub(super) shot_due: bool,
+    // rule_volley_start, rule_volley_hold
+    pub(super) volley: Option<(f32, f32)>,
+    pub(super) volley_in: Option<volley::Incoming>,
+    pub(super) volley_on: bool,
     // rule_strike
     pub(super) strike_on: bool,
     // rule_isolated
@@ -765,6 +771,7 @@ pub(super) struct Steer {
     pub(super) cross: bool,
     // rule_missile_guard
     pub(super) mguard: bool,
+    pub(super) stray_level: bool,
     // rule_close_gun_guard
     pub(super) gguard: bool,
     // rule_own_missile_guard
@@ -796,6 +803,7 @@ pub(crate) unsafe fn artillery_steer(creature: usize) {
     rule_crowd(ctx);
     rule_missile_sidestep(ctx);
     rule_fire_suppression(ctx);
+    rule_volley_start(ctx);
     rule_shell_sidestep(ctx);
     rule_fall_back(ctx);
     rule_open_space(ctx);
@@ -837,6 +845,7 @@ pub(crate) unsafe fn artillery_steer(creature: usize) {
     rule_isolated(ctx);
     rule_target(ctx);
     rule_shell_tap(ctx);
+    rule_volley_hold(ctx);
     rule_mbeam(ctx);
     rule_salvo(ctx);
     rule_missile_jink(ctx);
@@ -845,6 +854,7 @@ pub(crate) unsafe fn artillery_steer(creature: usize) {
     rule_missile_guard(ctx);
     rule_close_gun_guard(ctx);
     rule_own_missile_guard(ctx);
+    rule_stray_level(ctx);
     rule_ground_guard(ctx);
     rule_sprint(ctx);
     rule_fast_thrust(ctx);

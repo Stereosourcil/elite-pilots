@@ -66,7 +66,7 @@ pub(crate) const STRIKE_STOP: f32 = 200.0;
 /// v1.25.1, log only (Stereosourcil, 15/12: why does STRIKE never start? 0 in the 11:59 log's 30 battles): per allied tick,
 /// the first STRIKE condition that failed, summed over all allies and logged every STRIKE_WHY_SECONDS of game time
 /// (STRIKEWHY line). v1.26.0 slots: STRIKE_WHY_NAMES.
-pub(crate) static STRIKE_WHY: Mutex<(f64, [u32; 13])> = Mutex::new((0.0, [0; 13]));
+pub(crate) static STRIKE_WHY: Mutex<(f64, [u32; 14])> = Mutex::new((0.0, [0; 14]));
 pub(crate) const STRIKE_WHY_SECONDS: f64 = 20.0;
 /// Per ally: the enemy it strikes (logged once per strike).
 /// v1.26.0: (enemy, start time, start distance, start health) for the STRIKE end line.
@@ -105,8 +105,10 @@ pub(crate) const SIDE_WEIGHT: f32 = 5.0;
 pub(crate) const SIDE_OVER: f32 = 1.5;
 pub(crate) const SIDE_BRAKE_SPEED: f32 = 120.0;
 /// STRIKE_WHY slot names (v1.26.0 conditions).
-pub(crate) const STRIKE_WHY_NAMES: [&str; 13] =
-    ["leaving", "no dodges", "missile", "shot due", "no enemy", "too far", "too close", "aimed at", "targets us", "aim close", "ok", "profile", "heavy"];
+pub(crate) const STRIKE_WHY_NAMES: [&str; 14] =
+    ["leaving", "no dodges", "missile", "shot due", "no enemy", "too far", "too close", "aimed at", "targets us", "aim close", "ok", "profile", "heavy", "under fire"];
+/// v1.38.45: STRIKE_WHY slot of shells or rockets about to hit the ship (volley.rs): the dodge has the course.
+pub(crate) const STRIKE_WHY_UNDER_FIRE: usize = 13;
 /// v1.38.2: STRIKE_WHY slot of a profile that does not go in close (Artillerie).
 pub(crate) const STRIKE_WHY_PROFILE: usize = 11;
 /// v1.38.20: STRIKE_WHY slot of an enemy with 180 mm guns, or one within HEAVY_DISTANCE of such an enemy.
@@ -1002,7 +1004,8 @@ pub(super) unsafe fn rule_crossing(ctx: &mut Steer) {
     if sy > LOW_Y {
         ey = -ey.abs(); // low down: break upward
     } else if ly < CEILING_Y {
-        ey = ey.abs(); // high up: break downward
+        // high up: break downward, but never across a missile passing underneath (v1.38.47)
+        ey = if ctx.stray_under { ey.max(0.0) } else { ey.abs() };
     }
     if sx > EDGE_X {
         ex = -ex.abs();
@@ -1581,6 +1584,8 @@ pub(super) unsafe fn rule_strike(ctx: &mut Steer) {
             2
         } else if shot_due {
             3
+        } else if ctx.volley_in.is_some() || ctx.volley.is_some() {
+            STRIKE_WHY_UNDER_FIRE
         } else {
             4
         };
@@ -1644,7 +1649,7 @@ pub(super) unsafe fn rule_strike(ctx: &mut Steer) {
                     let c = w.1;
                     let parts: Vec<String> = STRIKE_WHY_NAMES.iter().zip(c.iter()).map(|(n, v)| format!("{n} {v}")).collect();
                     log::info!("hf_elite_pilots: STRIKEWHY {:.0} s | {}", now - w.0, parts.join(" | "));
-                    *w = (now, [0; 13]);
+                    *w = (now, [0; 14]);
                 }
             }
         }
@@ -1729,7 +1734,7 @@ pub(super) unsafe fn rule_isolated(ctx: &mut Steer) {
         let now_i = read::<f64>(CLOCK);
         // (enemy, x, y, distance, exposure)
         let mut cands: Vec<(usize, f32, f32, f32, f32)> = Vec::new();
-        if !leaving && dodges && !strike_on && !ctx.heavy_hold && aimed_at == 0 && missiles_on_us == 0 && shots.is_empty()
+        if !leaving && dodges && !strike_on && ctx.volley.is_none() && ctx.volley_in.is_none() && !ctx.heavy_hold && aimed_at == 0 && missiles_on_us == 0 && shots.is_empty()
             && under_target.is_none() && sx.is_finite() && sy.is_finite() && sheet(ctx.profile).goes_close
         {
             // the armed enemy guns and their aim lines (position, unit aim)
