@@ -19,7 +19,7 @@ const OFF_USE_AP: usize = 0xc74;
 const OFF_USE_PROXY: [usize; 2] = [0xc75, 0xc76];
 const OFF_REROLL: usize = 0xc78;
 const OFF_HAS_AP: usize = 0xc7c;
-const OFF_HAS_PROXY: usize = 0xc7d;
+pub(crate) const OFF_HAS_PROXY: usize = 0xc7d;
 const REROLL_TIME: f32 = 30.0;
 
 /// Plates from which a target is heavy; 0 = off (the game's own choice).
@@ -40,10 +40,25 @@ fn wrong_target(ap: bool, plates: u32, heavy: u32) -> bool {
     ap != (plates >= heavy)
 }
 
+/// v1.38.92 (missilegun.rs): proximity shells at a missile, whatever the ship's target.
+pub unsafe fn proximity_now(ship: usize) {
+    ((ship + OFF_USE_AP) as *mut u8).write(0);
+    ((ship + OFF_USE_PROXY[0]) as *mut u8).write(1);
+    ((ship + OFF_REROLL) as *mut f32).write_unaligned(REROLL_TIME);
+}
+
+/// The game draws the shell again for the ship's target.
+pub unsafe fn draw_again(ship: usize) {
+    ((ship + OFF_REROLL) as *mut f32).write_unaligned(0.0);
+}
+
 /// Every tick of an allied AI ship, before its weapon controller and after the rules that choose its target.
 pub unsafe fn tick(ship: usize, now: f64) {
     let heavy = HEAVY.load(Ordering::Relaxed);
     let (ap, proxy) = (read::<u8>(ship + OFF_HAS_AP) != 0, read::<u8>(ship + OFF_HAS_PROXY) != 0);
+    if missilegun::at_missile(ship, now) {
+        return; // proximity shells at the missile
+    }
     let target = read::<usize>(ship + OFF_TARGET);
     if heavy == 0 || ap == proxy || !live_ship(target) {
         return; // no special shell, or nothing to fire it at

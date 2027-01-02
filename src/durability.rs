@@ -10,6 +10,9 @@
 //! The answer is replaced by "the owner is a creature" (code +0x28 & 0x2f == 0x2f, the game's own test without the AI
 //! flag). The difficulty test stays: where the player gets no bonus, nobody does. Body_Explode also tells the player
 //! apart, by whose explosion it is (a weapon strength, not durability): untouched.
+//!
+//! v1.38.54 (Stereosourcil, 27/12, missiles "trop faible"): with `missile_full_damage` a missile's explosion
+//! (damage::MISSILE_BLAST) skips the x 0.6 for every ship, the player's included. The heat keeps its x 0.5.
 
 use std::sync::atomic::{AtomicBool, Ordering};
 
@@ -31,16 +34,24 @@ const HEAT_FACTOR: u64 = 0x1_4035_27a4;
 const CALL_LEN: usize = 5;
 
 static ENABLED: AtomicBool = AtomicBool::new(true);
+static MISSILES_FULL: AtomicBool = AtomicBool::new(true);
 
-pub fn configure(on: bool) {
+pub fn configure(on: bool, missiles_full: bool) {
     ENABLED.store(on, Ordering::Relaxed);
+    MISSILES_FULL.store(missiles_full, Ordering::Relaxed);
 }
 
 /// `owner` loads the owner node into rax; `apply` uses the factor at [rax]. rax is free at both sites (the game only
-/// reads al there) and the flags are not read after either.
-fn trampoline(owner: &[u8], factor: u64, apply: &[u8], resume: usize) -> Result<Trampoline, String> {
+/// reads al there) and the flags are not read after either. `unless`: a byte that skips the factor while it is not 0.
+fn trampoline(unless: Option<u64>, owner: &[u8], factor: u64, apply: &[u8], resume: usize) -> Result<Trampoline, String> {
     let mut t = Trampoline::new();
     let skip = t.new_label();
+    if let Some(flag) = unless {
+        t.bytes(&[0x48, 0xb8]); // mov rax, flag
+        t.bytes(&flag.to_le_bytes());
+        t.bytes(&[0x80, 0x38, 0x00]); // cmp byte [rax], 0
+        t.jump_if(Condition::NotEqual, skip);
+    }
     t.bytes(owner);
     t.bytes(&[0x48, 0x85, 0xc0]); // test rax, rax
     t.jump_if(Condition::Equal, skip);
@@ -69,13 +80,16 @@ pub unsafe fn install() -> Result<bool, String> {
             return Err(format!("{name} {site:#x}: unexpected bytes {found:02x?} (another mod?)"));
         }
     }
+    let missile = std::ptr::addr_of!(crate::damage::MISSILE_BLAST) as u64;
     let damage = trampoline(
+        MISSILES_FULL.load(Ordering::Relaxed).then_some(missile),
         &[0x48, 0x89, 0xf8], // mov rax, rdi
         DAMAGE_FACTOR,
         &[0xf3, 0x0f, 0x59, 0x30], // mulss xmm6, [rax]
         DAMAGE_CALL + DAMAGE_BYTES.len(),
     )?;
     let heat = trampoline(
+        None,
         &[0x48, 0x8b, 0x83, 0xb8, 0x00, 0x00, 0x00], // mov rax, [rbx + 0xb8]
         HEAT_FACTOR,
         &[0xf3, 0x44, 0x0f, 0x10, 0x00], // movss xmm8, [rax]

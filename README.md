@@ -42,6 +42,7 @@ Elite Pilots adds a new button to the pre-battle screen, above each allied ship'
 
 - **Standard**: the ship keeps the base game's fighting distance, with all the piloting improvements.
 - **Artillery**: the ship fights from further away, at the range of its guns, and stays out of the enemies' reach as much as it can.
+- **Brawler**: the ship picks enemies with guns no bigger than its own, sticks to them and hits them where their armour is thinnest.
 
 ## Installation
 

@@ -59,8 +59,14 @@ fn peak(bins: &[u32; BINS], steps: u32) -> f32 {
     BINS as f32 * BIN
 }
 
-/// Every steering tick: the ship's velocity. Returns whether it is slow, and a log line when that is settled or changes.
-pub(crate) fn note(ship: usize, now: f64, v: (f32, f32)) -> (bool, Option<String>) {
+/// The last answer of `note` for `ship`.
+pub(crate) fn is_slow(ship: usize, now: f64) -> bool {
+    TRACKS.lock().ok().and_then(|g| g.as_ref().and_then(|m| m.get(&ship).map(|t| t.slow && now >= t.seen && now - t.seen < FORGET))).unwrap_or(false)
+}
+
+/// Every steering tick: the ship's velocity; `light` (light.rs): never slow (v1.38.96: those that hardly moved in the
+/// first 10 s were taken for slow ones). Returns whether it is slow, and a log line when that is settled or changes.
+pub(crate) fn note(ship: usize, now: f64, v: (f32, f32), light: bool) -> (bool, Option<String>) {
     if !now.is_finite() || !v.0.is_finite() || !v.1.is_finite() {
         return (false, None);
     }
@@ -90,7 +96,7 @@ pub(crate) fn note(ship: usize, now: f64, v: (f32, f32)) -> (bool, Option<String
         return (false, None);
     }
     let p = peak(&t.bins, t.steps);
-    let slow = p < if t.slow { SLOW_RELEASE } else { SLOW_ACCEL };
+    let slow = !light && p < if t.slow { SLOW_RELEASE } else { SLOW_ACCEL };
     let changed = slow != t.slow || !t.told;
     (t.slow, t.told) = (slow, true);
     let line = changed.then(|| format!("SLOW {ship:#x} t {now:.2} | peak accel {p:.0} over {} steps | slow {}", t.steps, slow as u8));
@@ -104,7 +110,7 @@ mod tests {
     fn fly(ship: usize, accel: f32, steps: usize) -> bool {
         let (mut t, mut v, mut slow) = (100.0, 0.0, false);
         for i in 0..steps * 16 {
-            slow = note(ship, t, (v, 0.0)).0;
+            slow = note(ship, t, (v, 0.0), ship == 4).0;
             t += 1.0 / 60.0;
             // back and forth
             v += accel / 60.0 * if (i / 60) % 2 == 0 { 1.0 } else { -1.0 };
@@ -117,7 +123,9 @@ mod tests {
         assert!(!fly(1, 45.0, 30)); // not settled yet
         assert!(fly(2, 45.0, 80));
         assert!(!fly(3, 120.0, 80));
+        // a light ship that hardly moves
+        assert!(!fly(4, 45.0, 80));
         // the same address in another battle starts afresh
-        assert!(!note(2, 1.0, (0.0, 0.0)).0);
+        assert!(!note(2, 1.0, (0.0, 0.0), false).0);
     }
 }

@@ -36,8 +36,11 @@ const OFF_AI_FLAG: usize = 0xbd4;
 pub const SPRINT_SPEED: f32 = 320.0;
 /// A sprint asked lasts this long unless asked again (the steering asks every tick while it holds).
 const ASK_SECONDS: f64 = 0.25;
-/// After the last ask, the wanted speed comes back to the ship's own over this long (no hard brake).
-const RELEASE_SECONDS: f64 = 1.0;
+/// `pace` lasts this long: less than the thrust cap that goes with it (0.2 s).
+const PACE_SECONDS: f64 = 0.15;
+/// After the last ask, the wanted speed comes back to the ship's own over this long. v1.38.82: 0.3 (was 1.0:
+/// ships went on speeding up with nothing left to dodge; the braking is at normal power, rule_easy_thrust).
+const RELEASE_SECONDS: f64 = 0.3;
 /// Released this fast when the way ahead got blocked (an edge, the ground, the enemy group).
 const RELEASE_BLOCKED_SECONDS: f64 = 0.3;
 /// No new sprint from this engine temperature (an engine catches fire at 400, locks at 500).
@@ -75,6 +78,84 @@ struct Run {
 static RUNS: Mutex<Option<HashMap<usize, Run>>> = Mutex::new(None);
 /// ship -> its own wanted speed at the last tick (for the log)
 static STOCK: Mutex<Option<HashMap<usize, f32>>> = Mutex::new(None);
+
+/// v1.38.71: ship -> (wanted speed at least, until): see `hold`.
+static HOLDS: Mutex<Option<HashMap<usize, (f32, f64)>>> = Mutex::new(None);
+
+/// The governor does not brake `creature` below its present speed for this tick (the speed of the first tick is kept
+/// while it is asked again). No acceleration. Returns whether it has just begun.
+pub fn hold(creature: usize, now: f64, speed: f32) -> bool {
+    if !enabled() || !now.is_finite() || !speed.is_finite() {
+        return false;
+    }
+    let Ok(mut g) = HOLDS.try_lock() else { return false };
+    let m = g.get_or_insert_with(HashMap::new);
+    if m.len() > MAX_SHIPS && !m.contains_key(&creature) {
+        m.retain(|_, h| (now - h.1).abs() < 30.0);
+    }
+    let kept = m.get(&creature).filter(|h| now <= h.1 && h.1 - now <= ASK_SECONDS).map(|h| h.0);
+    m.insert(creature, (kept.unwrap_or(speed.min(SPRINT_SPEED)), now + ASK_SECONDS));
+    kept.is_none()
+}
+
+/// v1.38.77: ship -> (wanted speed at least, until): see `pace`.
+static PACES: Mutex<Option<HashMap<usize, (f32, f64)>>> = Mutex::new(None);
+
+/// The governor wants at least `speed` on `creature` for this tick (the way in of decoy.rs). It is no sprint: the thrust
+/// stays capped by boost.rs EASY, so only ask where that cap holds.
+pub fn pace(creature: usize, now: f64, speed: f32) {
+    if !enabled() || !now.is_finite() || !speed.is_finite() {
+        return;
+    }
+    if let Ok(mut g) = PACES.try_lock() {
+        let m = g.get_or_insert_with(HashMap::new);
+        if m.len() > MAX_SHIPS && !m.contains_key(&creature) {
+            m.retain(|_, h| (now - h.1).abs() < 30.0);
+        }
+        m.insert(creature, (speed.min(SPRINT_SPEED), now + PACE_SECONDS));
+    }
+}
+
+/// v1.38.89: ship -> (wanted speed, until): see `exact`.
+static EXACTS: Mutex<Option<HashMap<usize, (f32, f64)>>> = Mutex::new(None);
+
+/// The governor wants just `speed` on `creature` for this tick, lower or higher than its own (ELIMINATION, brawl.rs).
+pub fn exact(creature: usize, now: f64, speed: f32) {
+    if !enabled() || !now.is_finite() || !speed.is_finite() {
+        return;
+    }
+    if let Ok(mut g) = EXACTS.try_lock() {
+        let m = g.get_or_insert_with(HashMap::new);
+        if m.len() > MAX_SHIPS && !m.contains_key(&creature) {
+            m.retain(|_, h| (now - h.1).abs() < 30.0);
+        }
+        m.insert(creature, (speed.max(0.0), now + 0.05));
+    }
+}
+
+fn exact_speed(creature: usize, now: f64) -> Option<f32> {
+    let g = EXACTS.try_lock().ok()?;
+    g.as_ref()?.get(&creature).filter(|h| now <= h.1 && h.1 - now <= PACE_SECONDS).map(|h| h.0)
+}
+
+/// v1.38.90 (01/01 logs: asked for 140 and 160 u/s, ships flew 82 and 91 with a thrust of 0.1 to 0.3): the drag takes the
+/// rest, a ship settles at this share of the speed its governor wants.
+const CRUISE_SHARE: f32 = 0.58;
+
+/// What to ask `pace` for, to fly at `speed`.
+pub fn cruise(speed: f32) -> f32 {
+    speed / CRUISE_SHARE
+}
+
+fn paced_speed(creature: usize, now: f64) -> Option<f32> {
+    let g = PACES.try_lock().ok()?;
+    g.as_ref()?.get(&creature).filter(|h| now <= h.1 && h.1 - now <= PACE_SECONDS).map(|h| h.0)
+}
+
+fn held_speed(creature: usize, now: f64) -> Option<f32> {
+    let g = HOLDS.try_lock().ok()?;
+    g.as_ref()?.get(&creature).filter(|h| now <= h.1 && h.1 - now <= ASK_SECONDS).map(|h| h.0)
+}
 
 pub fn configure(on: bool) {
     CONFIGURED.store(on, Ordering::Relaxed);
@@ -212,8 +293,20 @@ pub fn note(creature: usize, now: f64, speed: f32, temp: Option<f32>) -> Option<
     ))
 }
 
-/// The wanted speed for `creature` at `now`, given its own (`stock`); None when no sprint.
+/// The wanted speed for `creature` at `now`, given its own (`stock`); None when no sprint, no speed held and no pace.
 fn wanted_speed(creature: usize, now: f64, stock: f32) -> Option<f32> {
+    let run = run_speed(creature, now, stock);
+    let least = match (held_speed(creature, now), paced_speed(creature, now)) {
+        (Some(a), Some(b)) => Some(a.max(b)),
+        (a, b) => a.or(b),
+    };
+    match least {
+        Some(h) => Some(run.unwrap_or(stock).max(h)),
+        None => run,
+    }
+}
+
+fn run_speed(creature: usize, now: f64, stock: f32) -> Option<f32> {
     let Ok(mut g) = RUNS.try_lock() else { return None };
     let r = g.as_mut()?.get_mut(&creature)?;
     if !(now >= r.since) || now >= r.until + r.release {
@@ -255,6 +348,11 @@ unsafe extern "C" fn on_speed(creature: usize) {
         }
         let now = read::<f64>(CLOCK);
         if !now.is_finite() {
+            return;
+        }
+        // v1.38.55: the slow slide against rockets sets the speed itself, lower or higher (glide.rs)
+        if let Some(w) = crate::glide::speed(creature, now).or_else(|| exact_speed(creature, now)) {
+            SPEED.store(w.to_bits(), Ordering::Relaxed);
             return;
         }
         if let Some(w) = wanted_speed(creature, now, stock) {

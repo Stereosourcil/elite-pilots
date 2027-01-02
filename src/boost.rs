@@ -48,6 +48,19 @@ const BOOST_CUT_TEMPERATURE: f32 = 300.0;
 /// v0.96: a boost no longer doubles what the stock AI asks (it often asks 1.5: 3.0 heated ~9 times as fast); the
 /// force commands are raised to at most this (never lowered), heating at most 2.6 times the full-thrust rate.
 const BOOST_MAX_STRENGTH: f32 = 1.6;
+/// v1.38.58 (Stereosourcil, 30/12: "pourquoi plafonner a 1,6, moi a 2 je prends pas feu", "essaie de voir precisement ma
+/// facon d'utiliser le boost", "les circonstances aussi"): a dodge boosts as he does, short and at his strength. 6404
+/// of his boosts, 101 logs of 18-30/12: median 0.5 s (85 % under 1 s), 1-2 s apart. Missile on him: from 1.1 s before
+/// it passes (quartiles 0.8-1.7), let go before it in 84 %. Shot coming: from 1.0 s before it, 0.8 s long. Shell in
+/// flight: from the last half second. Heat is 70 x strength^2 a second: 0.5 s at 2.0 gives 140 degrees, the allies'
+/// 1 s at 1.6 180, and up to about 1.7 s ahead the short one also moves the ship further. The cap above was set
+/// against 3.0 (2 x the 1.5 the stock AI asked); it stays for the boosts that dodge nothing about to hit.
+const SHARP_MAX_STRENGTH: f32 = 2.0;
+const LAST_MOMENT_BOOST: f64 = 0.5;
+/// Before a shot: a little longer, for the heat of the old 1 s at 1.6.
+const SHOT_BOOST_SECONDS: f64 = 0.65;
+/// ship -> (boost at SHARP_MAX_STRENGTH until, next last-moment boost allowed from)
+static SHARP: Mutex<Option<HashMap<usize, (f64, f64)>>> = Mutex::new(None);
 /// Calm: from CALM_TEMPERATURE the force commands are capped at CALM_MAX_STRENGTH until the hottest engine is back
 /// under CALM_RELEASE_TEMPERATURE. v0.96: capped at full thrust (v0.95 eased everything x0.75: the allies slowed
 /// down), and never while the ship burns (the heat then comes from the fire, not the engines).
@@ -98,6 +111,49 @@ const SHOT_BOOST_CUT_TEMPERATURE: f32 = 320.0;
 static SHOT_BOOST: Mutex<Option<HashMap<usize, bool>>> = Mutex::new(None);
 /// ship -> clock until which full power is asked (asked again every tick)
 static FULL: Mutex<Option<HashMap<usize, f64>>> = Mutex::new(None);
+
+/// v1.38.62, EASY (Stereosourcil, 30/12: "le boost faut le garder seulement pour esquiver"): with no sprint, boost or calm the
+/// autopilot's own demand went through, up to 2.0. 30/12 logs (1.38.60-61): above 1.0 with no threat 9 % of the time, 24 %
+/// of the temperature rises (+69 deg/s at 1.4-1.8, +123 at 1.8-2.0, cooling at 1.0), and 66 % of the threats found the
+/// engines at 200 deg or more, too hot for a missile boost. Asked every tick by `rule_easy_thrust` outside dodges.
+const EASY_MAX_STRENGTH: f32 = 1.0;
+/// ship -> clock until which its thrust is capped at EASY_MAX_STRENGTH
+static EASY: Mutex<Option<HashMap<usize, f64>>> = Mutex::new(None);
+
+/// v1.38.62: no more than full thrust on `creature` until `now + seconds`, unless a boost, an overdrive or a dodge's
+/// full power is asked meanwhile.
+pub fn easy_thrust(creature: usize, now: f64, seconds: f64) {
+    if let Ok(mut g) = EASY.try_lock() {
+        let m = g.get_or_insert_with(HashMap::new);
+        if m.len() > 64 && !m.contains_key(&creature) {
+            m.retain(|_, until| (now - *until).abs() < 30.0);
+        }
+        m.insert(creature, now + seconds);
+    }
+}
+
+/// v1.38.62: whether a dodge asks for its thrust now (boost, overdrive or full power).
+pub fn dodging(creature: usize, now: f64) -> bool {
+    active(creature, now) || overdrive(creature, now) || full_power_asked(creature, now)
+}
+
+fn easy_strength(strength: f32) -> f32 {
+    if strength.is_finite() { strength.min(EASY_MAX_STRENGTH) } else { strength }
+}
+
+unsafe fn easy_cap(creature: usize, command: usize, now: f64, boosted: bool) {
+    let until = EASY.try_lock().ok().and_then(|g| g.as_ref().and_then(|m| m.get(&creature).copied()));
+    if boosted || !until.is_some_and(|u| now < u && u - now < 5.0) || dodging(creature, now) {
+        return;
+    }
+    for offset in STRENGTHS {
+        let field = (command + offset) as *mut f32;
+        let strength = field.read_unaligned();
+        if strength > EASY_MAX_STRENGTH {
+            field.write_unaligned(easy_strength(strength));
+        }
+    }
+}
 
 static INSTALLED: AtomicBool = AtomicBool::new(false);
 static FACTOR: AtomicU32 = AtomicU32::new(0x4000_0000); // 2.0
@@ -186,7 +242,7 @@ pub fn request(creature: usize, now: f64) -> bool {
 /// v1.2: a boost for an anticipated shot (anticipate.rs), allowed hotter (SHOT_BOOST_START_TEMPERATURE) and cut
 /// later (SHOT_BOOST_CUT_TEMPERATURE).
 pub fn request_for_shot(creature: usize, now: f64) -> bool {
-    start(creature, now, SHOT_BOOST_START_TEMPERATURE, true)
+    sharp_boost(creature, now, SHOT_BOOST_SECONDS, SHOT_BOOST_START_TEMPERATURE, true)
 }
 
 fn start(creature: usize, now: f64, max_temperature: f32, shot: bool) -> bool {
@@ -253,6 +309,12 @@ pub fn tap_from(creature: usize, now: f64, seconds: f64, max_start: f32) -> bool
     }
     *entry = (now + seconds, entry.1.max(now + seconds));
     drop(guard);
+    if seconds <= LAST_MOMENT_BOOST {
+        if let Ok(mut g) = SHARP.try_lock() {
+            let e = g.get_or_insert_with(HashMap::new).entry(creature).or_insert((f64::NEG_INFINITY, f64::NEG_INFINITY));
+            e.0 = now + seconds;
+        }
+    }
     if let Ok(mut g) = SHOT_BOOST.try_lock() {
         let m = g.get_or_insert_with(HashMap::new);
         if m.len() > 64 {
@@ -261,6 +323,71 @@ pub fn tap_from(creature: usize, now: f64, seconds: f64, max_start: f32) -> bool
         m.insert(creature, true);
     }
     true
+}
+
+/// The (until, next) of a short boost starting now, None while the last one holds it back.
+fn sharp_times((_, next): (f64, f64), now: f64, seconds: f64, cooldown: f64) -> Option<(f64, f64)> {
+    // `next` far ahead: the game clock restarted (a new battle)
+    let end = now + seconds;
+    (now >= next || next - now > 60.0).then_some((end, end + cooldown))
+}
+
+/// v1.38.58: a missile or a shell is about to hit: LAST_MOMENT_BOOST s at SHARP_MAX_STRENGTH.
+pub fn last_moment(creature: usize, now: f64) -> bool {
+    sharp_boost(creature, now, LAST_MOMENT_BOOST, BOOST_START_TEMPERATURE, false)
+}
+
+/// v1.38.67: request_for_shot would start a boost now.
+pub fn shot_ready(creature: usize, now: f64) -> bool {
+    enabled()
+        && !engine_locked(creature)
+        && !calming(creature)
+        && !temperature(creature).is_some_and(|t| t >= SHOT_BOOST_START_TEMPERATURE)
+        && SHARP.try_lock().is_ok_and(|g| {
+            let e = g.as_ref().and_then(|m| m.get(&creature).copied()).unwrap_or((f64::NEG_INFINITY, f64::NEG_INFINITY));
+            sharp_times(e, now, SHOT_BOOST_SECONDS, 0.0).is_some()
+        })
+}
+
+/// A boost under way becomes this one; otherwise the engines have to be cool enough to start one. The temperature
+/// cuts stay. Returns whether it started now.
+fn sharp_boost(creature: usize, now: f64, seconds: f64, max_temperature: f32, shot: bool) -> bool {
+    // v1.38.89: not in a glide, which would not use it and lose the next one to the cooldown (213 of 780 lines)
+    if crate::glide::speed(creature, now).is_some() {
+        return false;
+    }
+    if !enabled() || engine_locked(creature) || calming(creature) {
+        return false;
+    }
+    if !active(creature, now) && temperature(creature).is_some_and(|t| t >= max_temperature) {
+        return false;
+    }
+    {
+        let (Ok(mut sharp), Ok(mut boosts)) = (SHARP.try_lock(), ACTIVE.try_lock()) else { return false };
+        let m = sharp.get_or_insert_with(HashMap::new);
+        if m.len() > 64 {
+            m.retain(|_, e| (now - e.0).abs() < 60.0);
+        }
+        let e = m.entry(creature).or_insert((f64::NEG_INFINITY, f64::NEG_INFINITY));
+        let Some(times) = sharp_times(*e, now, seconds, f(&COOLDOWN) as f64) else { return false };
+        *e = times;
+        boosts.get_or_insert_with(HashMap::new).insert(creature, times);
+    }
+    if let Ok(mut g) = SHOT_BOOST.try_lock() {
+        g.get_or_insert_with(HashMap::new).insert(creature, shot);
+    }
+    true
+}
+
+/// The boost under way is a short one, at the player's strength.
+pub fn sharp(creature: usize, now: f64) -> bool {
+    let until = SHARP.try_lock().ok().and_then(|g| g.as_ref().and_then(|m| m.get(&creature).map(|e| e.0)));
+    until.is_some_and(|u| now < u && u - now < 5.0) && active(creature, now)
+}
+
+/// The strength of a short boost, `dodge_boost` at most.
+fn sharp_strength() -> f32 {
+    f(&FACTOR).min(SHARP_MAX_STRENGTH)
 }
 
 fn shot_boost(creature: usize) -> bool {
@@ -316,6 +443,7 @@ unsafe extern "C" fn on_engine_commands(creature: usize, command: usize) {
         }
         let boosted = boost_commands(creature, command, now);
         sprint_cap(creature, command, now, boosted);
+        easy_cap(creature, command, now, boosted);
         // v0.64: the commands as this mod leaves them, put back if hf_ai's manoeuvre is overridden this tick
         crate::evade::snapshot_engine(creature, command, now);
     }));
@@ -331,7 +459,11 @@ unsafe fn sprint_cap(creature: usize, command: usize, now: f64, boosted: bool) {
     if !crate::sprint::active(creature, now) {
         return;
     }
-    let mut cap = if boosted { BOOST_MAX_STRENGTH } else { SPRINT_MAX_STRENGTH };
+    let mut cap = match (boosted, sharp(creature, now)) {
+        (true, true) => BOOST_MAX_STRENGTH.max(sharp_strength()),
+        (true, false) => BOOST_MAX_STRENGTH,
+        _ => SPRINT_MAX_STRENGTH,
+    };
     if overdrive(creature, now) {
         cap = cap.max(OVERDRIVE_MAX_STRENGTH);
     }
@@ -382,6 +514,11 @@ unsafe fn boost_commands(creature: usize, command: usize, now: f64) -> bool {
         }
         return false;
     }
+    // v1.38.55: a slow slide against rockets keeps the thrust the governor asks (glide.rs)
+    // v1.38.89: but during its own taps
+    if crate::glide::speed(creature, now).is_some() && !crate::glide::tapping(creature, now) {
+        return false;
+    }
     {
         if !enabled() || !active(creature, now) {
             // v1.4: sprinting (sprint.rs): full power (capped in `sprint_cap`)
@@ -412,12 +549,14 @@ unsafe fn boost_commands(creature: usize, command: usize, now: f64) -> bool {
         if twr > LIGHT_TWR {
             factor = 1.0 + (factor - 1.0) * LIGHT_FACTOR;
         }
+        let last_moment = sharp(creature, now);
         for offset in STRENGTHS {
             let field = (command + offset) as *mut f32;
             let strength = field.read_unaligned();
             if strength.is_finite() && strength > MIN_STRENGTH {
-                // v0.96: raised to at most BOOST_MAX_STRENGTH, never lowered
-                field.write_unaligned((strength.max(1.0) * factor).min(BOOST_MAX_STRENGTH).max(strength));
+                // v0.96: raised to at most BOOST_MAX_STRENGTH, never lowered; v1.38.58: the last moment as the player
+                let boost = if last_moment { sharp_strength() } else { (strength.max(1.0) * factor).min(BOOST_MAX_STRENGTH) };
+                field.write_unaligned(boost.max(strength));
             }
         }
     }
@@ -450,4 +589,40 @@ pub unsafe fn install() -> Result<(), String> {
     session.install_permanently().map_err(|e| e.to_string())?;
     INSTALLED.store(true, Ordering::Relaxed);
     Ok(())
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn short_boosts_are_spaced() {
+        let none = (f64::NEG_INFINITY, f64::NEG_INFINITY);
+        let first = sharp_times(none, 10.0, 0.5, 1.0).unwrap();
+        assert_eq!(first, (10.5, 11.5));
+        assert!(sharp_times(first, 10.2, 0.5, 1.0).is_none() && sharp_times(first, 11.4, 0.5, 1.0).is_none());
+        assert_eq!(sharp_times(first, 11.5, 0.5, 1.0), Some((12.0, 13.0)));
+        // the clock restarts with a new battle
+        assert!(sharp_times((300.5, 301.5), 5.0, 0.5, 1.0).is_some());
+    }
+
+    #[test]
+    fn last_moment_boost_heats_less_than_a_long_one() {
+        let heat = |strength: f32, seconds: f32| 70.0 * strength * strength * seconds;
+        assert!(heat(SHARP_MAX_STRENGTH, LAST_MOMENT_BOOST as f32) < heat(BOOST_MAX_STRENGTH, 1.0));
+        // ... and moves the ship further by the time a missile passes, 1.2 s later (full thrust = 1)
+        let moved = |strength: f32, seconds: f32| (strength - 1.0) * seconds * (1.2 - seconds / 2.0);
+        assert!(moved(SHARP_MAX_STRENGTH, LAST_MOMENT_BOOST as f32) > moved(BOOST_MAX_STRENGTH, 1.0));
+    }
+
+    #[test]
+    fn no_more_than_full_thrust_outside_dodges() {
+        assert_eq!(easy_strength(1.9), 1.0);
+        assert_eq!(easy_strength(0.4), 0.4);
+        // a dodge's full power lifts the cap, then expires
+        let ship = 0x7_7777_0000;
+        assert!(!dodging(ship, 10.0));
+        full_power(ship, 10.0, 0.2);
+        assert!(dodging(ship, 10.1) && !dodging(ship, 10.3));
+    }
 }

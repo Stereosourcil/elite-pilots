@@ -37,6 +37,8 @@ const AIM_LAG: f32 = 1.25;
 const ACCEL: f32 = 68.0;
 /// Held after the last expected landing, for the rest of the volley.
 const TAIL: f64 = 0.3;
+/// v1.38.91: a brawler goes back to its target as soon as they have.
+const TAIL_BRAWL: f64 = 0.05;
 /// One side is held at most this long in a row before it is chosen again.
 const MAX_HOLD: f64 = 4.0;
 // (KEEP_SIN 0.5 until v1.13.1: a shot of another gun across the push extended the side held; v1.13.2 holds a side for
@@ -100,58 +102,100 @@ static ENABLED: AtomicBool = AtomicBool::new(true);
 // he reverses again and crosses the line of fire. Logs of 15-16/12 (65 000 near shells, deviation from the position
 // extrapolated at constant velocity from 1.25 s before the shot): < 25 u hit 51 %, 50-100 u 16 %, > 100 u 1-5 %;
 // the push turned > 90 deg between the aim and the impact on 21-27 % of ANTI's shells (hit 18-23 % against 12-15 %).
-// Four switches, all neutral by default:
 /// `shot_reverse_lead` (s, default LEAD = AIM_LAG): a new side (the reversal) is chosen this long before the shot;
 /// before it, the ship carries on with its slide across the line (why "keep slide"). Stereosourcil would say 0.5 s.
 static REVERSE_LEAD: AtomicU32 = AtomicU32::new(0x3FA0_0000); // 1.25
-/// `shot_same_line_keep`: another enemy ship's shot whose line runs within SAME_LINE_COS of the held one keeps the
-/// side (v1.13.2 chose the side again for any other gun).
-static SAME_LINE: AtomicBool = AtomicBool::new(false);
-const SAME_LINE_COS: f32 = 0.866; // 30 degrees
-/// `shot_recross`: during a held side, the same gun's shells passing closer and closer (lib.rs RECROSS) with no way
-/// to accelerate: the side is reversed once, through the line of fire, and held to the volley's end.
-static RECROSS: AtomicBool = AtomicBool::new(false);
-/// `shot_pre_slide`: a gun aiming at the ship and firing within PRE_HORIZON s (before the reversal): the ship slides
-/// across its line (soft push, no sprint / boost), along its slide, else away from a close enemy, else the roomier
-/// side (why "pre-slide").
-static PRE_SLIDE: AtomicBool = AtomicBool::new(false);
+/// v1.38.67: a gun with proximity shells is seen this long before its shot (the slide across its line).
 pub const PRE_HORIZON: f32 = 2.5;
-/// v1.28.3 `shot_locked_reverse` (16/12 logs, near shells with an engine locked: hit 28 % against 16 % free; reversing
-/// during the aim still hit 12 %, but 46 % of those shells met an unchanged speed, hit 44 %; sides held for the route
-/// or the last volley hit 42 / 33 %): an engine locked and the ship sliding, a new side is always the reversal against
-/// the slide unless that way is blocked (wall, ground, ceiling) or leads toward a missile or a close enemy (why
-/// "locked reverse"). Default false.
-static LOCKED_REVERSE: AtomicBool = AtomicBool::new(false);
+// v1.38.68: shot_same_line_keep, shot_recross, shot_pre_slide (v1.28.0) and shot_locked_reverse (v1.28.3) are gone: off
+// since then (no gain for the first two in the 16/12 tests, the last one never tested).
+/// v1.38.67 `shot_by_calibre` (Stereosourcil, 30/12: "tu dois mieux observer la visee des ennemis [...] ils n'ont pas tous les
+/// memes armes", "j'esquive pas de la meme maniere selon le calibre", "pour les obus de 130mm en proximity fuse, je
+/// cherche a creuser encore plus l'ecart"). 166 logs of 24-30/12 (76 000 shells): the gun leads with the velocity of
+/// 1.25 s before, but a true reversal makes it use the present one, so a side taken too early is led again. Best
+/// moment for the reversal before the first round of the 100-180 mm: 0.25-0.75 s, with the boost 0-0.25 s; at 1.25 s
+/// a 130 mm burst still hits 29 %. Per burst he is 103 u off the expected place at 130-180 mm, the allies 44-56 u, and
+/// he goes on speeding up after the first round. So:
+/// - 100 mm and more: a slide across the line, one reversal BIG_LEAD s before the first round (BIG_LEAD_BOOST with a
+///   boost ready), that side until the last shell has landed; never a reversal inside a burst;
+/// - 37 and 57 mm: faster along the slide, no boost;
+/// - a new burst on a slide the gun has caught up with (steady_slide): reversed, just before it (this replaces
+///   v1.38.66's rule, which turned about 1 s too early: his mark was 0.2 s before the first round);
+/// - proximity shells: the slide before the reversal goes up to PROX_SLIDE, and away from the gun under PROX_DISTANCE
+///   (simulated 130 mm burst at 700 u, share going off: slide 70 u/s 82-93 %, 110 u/s 22 %, 10 % at 900 u).
+static BY_CALIBRE: AtomicBool = AtomicBool::new(true);
+const BIG_LEAD: f32 = 0.5;
+const BIG_LEAD_BOOST: f32 = 0.25;
+const PROX_SLIDE: f32 = 110.0;
+pub const PROX_DISTANCE: f32 = 900.0;
+/// Before a big gun's shot, a slide this fast (u/s) already gives the side.
+const BIG_SLIDE: f32 = 15.0;
+const STEADY_CROSS: f32 = 70.0;
+const STEADY_CHANGE: f32 = 25.0;
+const STEADY_SECONDS: f64 = 1.25;
+/// v1.38.69 (Stereosourcil, 31/12: "ils se prennent des obus qu'ils auraient pu esquiver"): the reversal is for a steady
+/// slide only. The gun leads with the speed of 1.25 s before: a slide that has gained this much since (u/s) is already
+/// past the lead, and turning back brings the ship onto it; one that has lost as much is behind it, and keeps braking.
+/// Logs of 27-31/12, 57-180 mm bursts that hit (allies / him): gaining and going on 25 / 12 %, turned back 50 / 31 %;
+/// losing and braking on 21 / 12 %, speeding up again 40 / 30 %; steady 49 / 34 % going on, 26 / 25 % turned back.
+const TREND_GAIN: f32 = 30.0;
 
-pub fn configure_dodge(lead: f32, same_line: bool, recross: bool, pre_slide: bool, locked_reverse: bool) {
+pub fn configure_calibre(on: bool) {
+    BY_CALIBRE.store(on, Ordering::Relaxed);
+    log::info!("hf_elite_pilots: shells dodged by calibre (one reversal {BIG_LEAD} s before the 100 mm and bigger guns, {BIG_LEAD_BOOST} s with a boost; faster along the slide against 37 and 57 mm): {on}");
+}
+
+pub fn by_calibre() -> bool {
+    BY_CALIBRE.load(Ordering::Relaxed)
+}
+
+/// Whether the speed along a side, now and STEADY_SECONDS ago (u/s), is one the gun leads.
+fn steady_slide(now: f32, before: f32) -> bool {
+    now >= STEADY_CROSS && before >= STEADY_CROSS - STEADY_CHANGE && (now - before).abs() < STEADY_CHANGE
+}
+
+/// `ship` has been sliding steadily along (x, y).
+fn led_along(ship: usize, now: f64, vx: f32, vy: f32, x: f32, y: f32) -> bool {
+    let g = HIST.try_lock().ok();
+    let before = g.as_ref().and_then(|g| g.as_ref()).and_then(|m| m.get(&ship)).and_then(|h| velocity_at(h, now - STEADY_SECONDS));
+    before.is_some_and(|(bx, by)| steady_slide(vx * x + vy * y, bx * x + by * y))
+}
+
+/// v1.38.69: the speed along (x, y) gained since STEADY_SECONDS ago (u/s), None without samples that old.
+fn gained(ship: usize, now: f64, vx: f32, vy: f32, x: f32, y: f32) -> Option<f32> {
+    let g = HIST.try_lock().ok()?;
+    let (bx, by) = velocity_at(g.as_ref()?.get(&ship)?, now - STEADY_SECONDS)?;
+    Some((vx - bx) * x + (vy - by) * y).filter(|v| v.is_finite())
+}
+
+/// v1.38.69: the side along the slide (1) or against it (-1) that goes on with the change under way, None when steady.
+/// A small gun's shot while speeding up already has its own answer ("speed up").
+fn trend_side(on: bool, big: bool, gained: Option<f32>) -> Option<(f32, &'static str)> {
+    match gained.filter(|_| on)? {
+        g if g >= TREND_GAIN && big => Some((1.0, "gaining")),
+        g if g <= -TREND_GAIN => Some((-1.0, "braking")),
+        _ => None,
+    }
+}
+
+/// Seconds before the shot at which the side is chosen.
+fn lead(s: &Shot, boost_ready: bool) -> f32 {
+    match (by_calibre(), s.big, boost_ready) {
+        (false, ..) => reverse_lead(),
+        (_, false, _) => LEAD,
+        (_, _, true) => BIG_LEAD_BOOST,
+        _ => BIG_LEAD,
+    }
+}
+
+pub fn configure_lead(lead: f32) {
     let lead = if lead.is_finite() { lead.clamp(0.1, LEAD) } else { LEAD };
     REVERSE_LEAD.store(lead.to_bits(), Ordering::Relaxed);
-    SAME_LINE.store(same_line, Ordering::Relaxed);
-    RECROSS.store(recross, Ordering::Relaxed);
-    PRE_SLIDE.store(pre_slide, Ordering::Relaxed);
-    LOCKED_REVERSE.store(locked_reverse, Ordering::Relaxed);
-    log::info!(
-        "hf_elite_pilots: shot dodge v1.28.3: reverse {lead:.2} s before the shot, same line keep {same_line}, recross {recross}, pre-slide {pre_slide}, locked reverse {locked_reverse}"
-    );
+    log::info!("hf_elite_pilots: side chosen {lead:.2} s before the shot (shot_by_calibre off)");
 }
 
-pub fn reverse_lead() -> f32 {
+fn reverse_lead() -> f32 {
     f32::from_bits(REVERSE_LEAD.load(Ordering::Relaxed))
-}
-
-pub fn pre_slide() -> bool {
-    PRE_SLIDE.load(Ordering::Relaxed)
-}
-
-pub fn recross_on() -> bool {
-    RECROSS.load(Ordering::Relaxed)
-}
-
-/// v1.28.0: the gun (enemy ship) whose volley the side held for `ship` answers, if any.
-pub fn held_gun(ship: usize, now: f64) -> Option<usize> {
-    let g = HOLD.try_lock().ok()?;
-    let h = g.as_ref()?.get(&ship)?;
-    (now >= h.since && now < h.until).then_some(h.gun)
 }
 
 /// An enemy shot coming at the ship.
@@ -165,6 +209,11 @@ pub struct Shot {
     pub tau: f32,
     pub flight: f32,
     pub along: f32,
+    /// v1.38.67: a gun of 100 mm or more, firing proximity shells, in the middle of a burst; its calibre key.
+    pub big: bool,
+    pub prox: bool,
+    pub going: bool,
+    pub key: i32,
 }
 
 /// What the ship does about it this tick.
@@ -185,7 +234,10 @@ pub struct Plan {
     pub cross: f32,
     /// v1.28.0: a slide before the reversal (keep slide / pre-slide): no full power, sprint or boost.
     pub soft: bool,
-    /// v1.28.0: the side held was reversed this tick through the line of fire (recross).
+    /// v1.38.67: a slide before the reversal that has to gain speed (full power, no boost); a boost is allowed.
+    pub fast: bool,
+    pub boost: bool,
+    /// The side held was reversed this tick (v1.38.67, a new burst).
     pub recrossed: bool,
 }
 
@@ -202,9 +254,16 @@ struct Hold {
     accel: bool,
     /// v1.13.2: why the side was chosen (logged as "held <why>").
     why: &'static str,
-    /// v1.28.0: reversed once already (recross).
-    recrossed: bool,
+    /// v1.38.82: when its gun was last seen about to fire or firing at the ship, and when the rounds it did fire land.
+    seen: f64,
+    fired: f64,
 }
+
+/// v1.38.82 (Stereosourcil, 31/12: "un ennemi en rafale peut subitement changer de cible aussi"): its gun gone from the
+/// shots coming at the ship for this long (s), the side is held for the rounds already fired only.
+const TURNED_AWAY: f64 = 0.25;
+/// A shot due this soon (s) counts as fired.
+const FIRED_TAU: f32 = 0.1;
 
 /// v1.13.2: the reason a side held was chosen, for the log ("held reverse"...).
 fn held_why(why: &str) -> &'static str {
@@ -221,8 +280,12 @@ fn held_why(why: &str) -> &'static str {
         "missile slide" => "held missile slide",
         "clear" => "held clear",
         "volley" => "held volley",
-        "recross" => "held recross",
-        "locked reverse" => "held locked reverse",
+        "new burst" => "held new burst",
+        "speed up" => "held speed up",
+        "gaining" => "held gaining",
+        "braking" => "held braking",
+        "other 180 mm" => "held other 180 mm",
+        "edge ahead" => "held edge ahead",
         _ => "held",
     }
 }
@@ -318,12 +381,15 @@ fn wall_slide(x: f32, y: f32, bad: &dyn Fn(f32, f32) -> bool) -> Option<(f32, f3
 /// `route`: the ship's other pushes this tick (to pick the side that agrees with them); `bad(x, y)`: a push that
 /// way would hit a wall, the ground or the ceiling; `away`: unit vector from an enemy closer than CLOSE_DISTANCE to the
 /// ship (v1.13.1); `missile`: unit vector from the soonest missile locked on the ship, arriving within
-/// MISSILE_SIDE_SECONDS (v1.14.1); `locked`: an engine of the ship is locked (v1.28.3). Returns the push for this tick,
+/// MISSILE_SIDE_SECONDS (v1.14.1); `heavy` (v1.38.50): unit vector from a 180 mm enemy to a light ship, only when nothing
+/// else decides (no slide to reverse, no turn under way); `round` (v1.38.91): a brawler, unit vector to its place at its
+/// target, used when the two sides are equal (none cramped, no slide, no turn under way); `steady`: no
+/// rockets about; `boost_ready`: a boost can start now (v1.38.67). Returns the push for this tick,
 /// if a shot is coming.
 pub fn plan(
     ship: usize, now: f64, vx: f32, vy: f32, radius: f32, shots: &[Shot], route: (f32, f32), bad: &dyn Fn(f32, f32) -> bool,
-    room: &dyn Fn(f32, f32) -> f32, away: Option<(f32, f32)>, missile: Option<(f32, f32)>, pre: &[Shot],
-    recross_gun: Option<usize>, locked: bool,
+    room: &dyn Fn(f32, f32) -> f32, away: Option<(f32, f32)>, heavy: Option<(f32, f32)>, round: Option<(f32, f32)>, missile: Option<(f32, f32)>, pre: &[Shot],
+    steady: bool, boost_ready: bool, trap: &dyn Fn(f32, f32) -> u8,
 ) -> Option<Plan> {
     let toward = |x: f32, y: f32| {
         away.is_some_and(|(ax, ay)| x * ax + y * ay < -AWAY_MIN)
@@ -332,9 +398,15 @@ pub fn plan(
     if !enabled() || !now.is_finite() {
         return None;
     }
-    // the most urgent shot (soonest landing)
-    let urgent = shots.iter().filter(|s| s.tau.is_finite() && s.flight.is_finite()).min_by(|a, b| {
-        (a.tau + a.flight).partial_cmp(&(b.tau + b.flight)).unwrap_or(std::cmp::Ordering::Equal)
+    let tail = if round.is_some() { TAIL_BRAWL } else { TAIL };
+    // v1.38.70: that side leads to a 180 mm enemy (2), the other one does not (heavy::dodge_leads_to); v1.38.71: it ends
+    // near an edge of the arena (1), where a missile cannot be dodged (dodge_ends_at_edge)
+    let trapped = |x: f32, y: f32| trap(x, y) > trap(-x, -y);
+    let slide_toward = |x: f32, y: f32| toward(x, y) || trapped(x, y);
+    let cal = by_calibre();
+    // the most urgent shot (soonest landing); v1.38.67: the big guns' first
+    let mut urgent = shots.iter().filter(|s| s.tau.is_finite() && s.flight.is_finite()).min_by(|a, b| {
+        b.big.cmp(&a.big).then((a.tau + a.flight).partial_cmp(&(b.tau + b.flight)).unwrap_or(std::cmp::Ordering::Equal))
     });
     let v_ref = urgent.and_then(|s| record(ship, now, vx, vy, now + (s.tau - AIM_LAG) as f64));
     if urgent.is_none() {
@@ -355,41 +427,52 @@ pub fn plan(
         // v1.13.2 (Stereosourcil's corrections, 22:33 log, 3 of 4 on a side held): the side is held for one gun's volley
         // only. Another gun's shot landing first (urgent), or no shot coming at all (the guns have fired, their shells
         // landed), ends it: the side is chosen again across the new line, or the other pushes take the course back.
-        let mut other_gun = urgent.map_or(true, |u| u.gun != h.gun);
-        // v1.28.0 (shot_same_line_keep): another ship firing along nearly the same line keeps the side
-        if other_gun && SAME_LINE.load(Ordering::Relaxed) {
-            if let Some(u) = urgent {
-                if u.ux * h.shot.ux + u.uy * h.shot.uy >= SAME_LINE_COS {
-                    h.gun = u.gun;
-                    other_gun = false;
-                }
-            }
-        }
+        // v1.38.67: held until its shells have landed; only another gun about to fire ends it, never a small one a
+        // big one's side
+        let other_gun =
+            urgent.map_or(!cal, |u| u.gun != h.gun && !(cal && ((h.shot.big && !u.big) || u.tau > lead(u, boost_ready))));
         let stuck = stuck || other_gun;
         if now >= h.since && now < h.until && now - h.since <= MAX_HOLD && (!bad(h.dx, h.dy) || bad(-h.dx, -h.dy)) && !stuck {
             keep = true;
             for s in shots {
-                // v1.13.2: only the same gun's next rounds (before: also any shot across the side, KEEP_SIN)
                 if s.gun == h.gun {
-                    let end = now + (s.tau + s.flight) as f64 + TAIL;
+                    h.seen = now;
+                    if s.going || s.tau <= FIRED_TAU {
+                        h.fired = now + (s.tau.max(0.0) + s.flight) as f64 + tail;
+                    }
+                }
+                // v1.13.2: only the same gun's next rounds (before: also any shot across the side, KEEP_SIN)
+                // v1.38.67: and of its new bursts only the one about to start
+                if s.gun == h.gun && (!cal || ((s.big || !h.shot.big) && (s.going || (s.tau <= lead(s, boost_ready) && !trapped(h.dx, h.dy))))) {
+                    let end = now + (s.tau + s.flight) as f64 + tail;
                     if end > h.until && end - h.since <= MAX_HOLD {
                         h.until = end;
                     }
                 }
             }
-            // v1.28.0 (shot_recross): the gun's aim catches up and the ship cannot speed up: once through the line
-            if RECROSS.load(Ordering::Relaxed)
-                && recross_gun == Some(h.gun)
-                && !h.recrossed
-                && !bad(-h.dx, -h.dy)
-                && !toward(-h.dx, -h.dy)
-            {
-                (h.dx, h.dy) = (-h.dx, -h.dy);
-                h.recrossed = true;
-                h.why = "recross";
-                h.since = now;
-                h.until = h.until.max(now + RECROSS_HOLD);
-                recrossed = true;
+            if cal && now - h.seen > TURNED_AWAY && now >= h.fired {
+                keep = false;
+            }
+            // v1.38.67: the same gun starts another burst at a slide it has caught up with
+            if let Some(u) = urgent.filter(|u| cal && steady && missile.is_none() && u.gun == h.gun && (u.big || !h.shot.big)) {
+                // square to the present line, on the side held
+                let sg = if h.dx * u.uy - h.dy * u.ux >= 0.0 { 1.0 } else { -1.0 };
+                let (qx, qy) = (u.uy * sg, -u.ux * sg);
+                if !u.going
+                    && u.tau <= lead(u, boost_ready)
+                    && now - h.since >= STEADY_SECONDS
+                    && led_along(ship, now, vx, vy, qx, qy)
+                    && !bad(-qx, -qy)
+                    && !slide_toward(-qx, -qy)
+                    && room(-qx, -qy) >= CLEAR_TIGHT
+                {
+                    (h.dx, h.dy) = (-qx, -qy);
+                    h.accel = false;
+                    h.why = "new burst";
+                    h.since = now;
+                    h.until = h.until.max(now + (u.tau.max(0.0) + u.flight) as f64 + tail);
+                    recrossed = true;
+                }
             }
         }
     }
@@ -405,14 +488,21 @@ pub fn plan(
         }
     }
     let held = m.get(&ship).map(|h| (h.dx, h.dy, h.accel, h.why));
+    // v1.38.67: a shot the side held does not answer (another gun not due yet, a small one, the next burst): the side
+    // held goes on by itself
+    if let (true, Some(h), Some(u)) = (cal, m.get(&ship), urgent) {
+        if u.gun != h.gun || (h.shot.big && !u.big) || !(u.going || u.tau <= lead(u, boost_ready)) {
+            urgent = None;
+        }
+    }
     let Some(&s) = urgent else {
-        // v1.28.0 (shot_pre_slide): no shot within LEAD, a gun firing within PRE_HORIZON: slide across its line
-        if held.is_none() && PRE_SLIDE.load(Ordering::Relaxed) {
+        // v1.38.67: no shot within LEAD, a gun with proximity shells firing within PRE_HORIZON: slide across its line
+        if held.is_none() && cal {
             let p = pre.iter().filter(|s| s.tau.is_finite() && s.flight.is_finite()).min_by(|a, b| {
                 (a.tau + a.flight).partial_cmp(&(b.tau + b.flight)).unwrap_or(std::cmp::Ordering::Equal)
             });
             if let Some(&p) = p {
-                return slide_plan(vx, vy, p, bad, room, &toward, away, true);
+                return slide_plan(vx, vy, p, bad, room, &slide_toward, away.or(heavy).or(round), true);
             }
         }
         // between the shot and its landing (the gun is reloading): the side held still pushes
@@ -427,12 +517,15 @@ pub fn plan(
             accel: h.accel,
             cross: f32::NAN,
             soft: false,
+            fast: false,
+            // v1.38.67: the burst is over, no boost any more
+            boost: !cal,
             recrossed: false,
         });
     };
     // v1.28.0 (shot_reverse_lead): no side chosen yet and the shot still further than the reversal: keep the slide
-    if held.is_none() && s.tau > reverse_lead() {
-        return slide_plan(vx, vy, s, bad, room, &toward, away, PRE_SLIDE.load(Ordering::Relaxed));
+    if held.is_none() && !s.going && s.tau > lead(&s, boost_ready) {
+        return slide_plan(vx, vy, s, bad, room, &slide_toward, away.or(heavy).or(round), cal && s.big);
     }
     // the two sides across its line
     let (nx, ny) = (s.uy, -s.ux);
@@ -457,17 +550,11 @@ pub fn plan(
                 (gun == s.gun && now >= end && now - end <= VOLLEY_GAP && sg.abs() > 0.2)
                     .then(|| sg.signum())
                     .filter(|&sg| !bad(nx * sg, ny * sg) && !toward(nx * sg, ny * sg))
+                    // v1.38.67: unless a new burst starts at a slide the gun has caught up with
+                    .filter(|&sg| !(cal && !s.going && led_along(ship, now, vx, vy, nx * sg, ny * sg)))
             })
         });
-        // v1.28.3 (shot_locked_reverse): an engine locked, the reversal first
-        let locked_rev = locked
-            && LOCKED_REVERSE.load(Ordering::Relaxed)
-            && cross.abs() >= SLIDE_CROSS
-            && !bad(-nx * cross.signum(), -ny * cross.signum())
-            && !toward(-nx * cross.signum(), -ny * cross.signum());
-        let (mut sign, mut why) = if locked_rev {
-            (-cross.signum(), "locked reverse")
-        } else if let Some(sg) = volley {
+        let (mut sign, mut why) = if let Some(sg) = volley {
             (sg, "volley")
         } else if off_m.abs() >= AWAY_MIN {
             // v1.14.1 (Stereosourcil, 20:11 log +71 / +73 s: "un missile c'est encore plus dangereux que la présence d'un
@@ -504,6 +591,19 @@ pub fn plan(
             if missile.is_some() && !bad(nx * cross.signum(), ny * cross.signum()) {
                 accel = true;
                 (cross.signum(), "missile slide")
+            } else if let Some(w) = trend_side(cal && !s.going, s.big, gained(ship, now, vx, vy, nx * cross.signum(), ny * cross.signum()))
+                .filter(|w| !bad(nx * w.0 * cross.signum(), ny * w.0 * cross.signum()))
+            {
+                // v1.38.69: speeding up or braking already, the ship goes on doing it (see TREND_GAIN)
+                accel = w.0 > 0.0;
+                (cross.signum() * w.0, w.1)
+            } else if cal
+                && (s.going || (!s.big && !led_along(ship, now, vx, vy, nx * cross.signum(), ny * cross.signum())))
+                && !bad(nx * cross.signum(), ny * cross.signum())
+            {
+                // v1.38.67: a small gun, or a burst already under way (its line is not crossed)
+                accel = true;
+                (cross.signum(), "speed up")
             } else if bad(nx * r, ny * r) && wall_slide(nx * r, ny * r, bad).is_none() && !bad(nx * cross.signum(), ny * cross.signum()) {
                 accel = true;
                 (cross.signum(), "accelerate")
@@ -512,6 +612,10 @@ pub fn plan(
             }
         } else if let Some(t) = trend.filter(|t| t.abs() >= TREND_MIN) {
             (t.signum(), "under way")
+        } else if let Some(o) = heavy.map(|(ax, ay)| nx * ax + ny * ay).filter(|o| o.abs() >= AWAY_MIN) {
+            (o.signum(), "heavy")
+        } else if let Some(o) = round.map(|(ax, ay)| nx * ax + ny * ay).filter(|o| o.abs() >= AWAY_MIN) {
+            (o.signum(), "round target")
         } else if rd.abs() > 0.2 {
             (rd.signum(), "route")
         } else {
@@ -519,6 +623,17 @@ pub fn plan(
         };
         if sign == 0.0 {
             sign = 1.0;
+        }
+        // v1.38.70: not toward another 180 mm enemy (v1.38.71: nor an edge), unless a missile or a close enemy says so; never inside a burst
+        if !s.going
+            && !matches!(why, "missile" | "missile slide" | "away")
+            && trapped(nx * sign, ny * sign)
+            && !bad(-nx * sign, -ny * sign)
+            && !toward(-nx * sign, -ny * sign)
+        {
+            why = if trap(nx * sign, ny * sign) > 1 { "other 180 mm" } else { "edge ahead" };
+            sign = -sign;
+            accel = false;
         }
         let (mut px, mut py) = (nx * sign, ny * sign);
         if !accel && bad(px, py) {
@@ -556,7 +671,7 @@ pub fn plan(
         }
     }
     // v1.2: close range, also away from the gun (along its line), when that way is open
-    if s.flight < CLOSE_FLIGHT && !bad(s.ux, s.uy) {
+    if s.flight < CLOSE_FLIGHT && round.is_none() && !bad(s.ux, s.uy) {
         let (cx, cy) = (dx * (1.0 - CLOSE_AWAY) + s.ux * CLOSE_AWAY, dy * (1.0 - CLOSE_AWAY) + s.uy * CLOSE_AWAY);
         let n = cx.hypot(cy);
         if n > 1.0e-3 {
@@ -574,16 +689,26 @@ pub fn plan(
     if started {
         m.insert(
             ship,
-            Hold { dx: lx, dy: ly, since: now, until: now + (s.tau + s.flight) as f64 + TAIL, gun: s.gun, shot: s, expected, need, accel, why, recrossed: false },
+            Hold {
+                dx: lx,
+                dy: ly,
+                since: now,
+                until: now + (s.tau + s.flight) as f64 + tail,
+                gun: s.gun,
+                shot: s,
+                expected,
+                need,
+                accel,
+                why,
+                seen: now,
+                fired: if s.going || s.tau <= FIRED_TAU { now + (s.tau.max(0.0) + s.flight) as f64 + tail } else { now },
+            },
         );
     } else if let Some(h) = m.get_mut(&ship) {
         (h.shot, h.expected, h.need) = (s, expected, need);
     }
-    Some(Plan { dx, dy, expected, need, started, why, shot: s, accel, cross, soft: false, recrossed })
+    Some(Plan { dx, dy, expected, need, started, why, shot: s, accel, cross, soft: false, fast: false, boost: !cal || s.big, recrossed })
 }
-
-/// v1.28.0: held at least this long after a recross (the ship goes through the line of fire, about 100 u).
-const RECROSS_HOLD: f64 = 1.0;
 
 /// v1.28.0: the slide across `s`'s line before the reversal. Without `pre` only an existing slide (>= SLIDE_CROSS) is
 /// carried on (keep slide); with it a side is also picked when slow: away from a close enemy, else the roomier side.
@@ -593,7 +718,7 @@ fn slide_plan(
 ) -> Option<Plan> {
     let (nx, ny) = (s.uy, -s.ux);
     let cross = vx * nx + vy * ny;
-    let sliding = cross.abs() >= SLIDE_CROSS;
+    let sliding = cross.abs() >= if by_calibre() && s.big { BIG_SLIDE } else { SLIDE_CROSS };
     let sign = if sliding {
         cross.signum()
     } else if !pre {
@@ -617,5 +742,191 @@ fn slide_plan(
         }
     }
     let why = if pre { "pre-slide" } else { "keep slide" };
-    Some(Plan { dx: px, dy: py, expected: 0.0, need: 0.0, started: false, why, shot: s, accel: false, cross: f32::NAN, soft: true, recrossed: false })
+    Some(Plan { dx: px, dy: py, expected: 0.0, need: 0.0, started: false, why, shot: s, accel: false, cross: f32::NAN, soft: true, fast: s.prox && cross * (px * nx + py * ny) < PROX_SLIDE, boost: false, recrossed: false })
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn a_brawler_goes_round_its_target() {
+        let _alone = ALONE.lock().unwrap_or_else(|e| e.into_inner());
+        let free = |_: f32, _: f32| false;
+        let wide = |_: f32, _: f32| 1000.0;
+        let side = |ship: usize, vy: f32, round: Option<(f32, f32)>| {
+            let shots = [Shot { tau: 0.3, flight: 0.3, ..GUN }];
+            plan(ship, 500.0, 0.0, vy, 30.0, &shots, (0.0, 0.0), &free, &wide, None, None, round, None, &[], true, false, &|_, _| 0).unwrap()
+        };
+        // no slide: its place is below, it goes down, square to the line (not away from the gun)
+        let p = side(0xc1, 0.0, Some((-0.6, 0.8)));
+        assert!(p.dy > 0.99 && p.why == "round target", "{} {}", p.dy, p.why);
+        assert!(side(0xc2, 0.0, Some((-0.6, -0.8))).dy < -0.99);
+        // a real slide decides first, as for the others
+        assert!(side(0xc3, 90.0, Some((-0.6, 0.8))).dy * side(0xc4, 90.0, None).dy > 0.0);
+    }
+
+    #[test]
+    fn steady_slides_only() {
+        // A2, 30/12 22:18 log, t 93.6: 110 u/s along its side, 92 a little over a second before
+        assert!(steady_slide(110.0, 92.0));
+        // still speeding up, or braking: kept
+        assert!(!steady_slide(120.0, 60.0) && !steady_slide(75.0, 120.0));
+        // slow, or just reversed
+        assert!(!steady_slide(50.0, 50.0) && !steady_slide(80.0, -40.0));
+        assert!(!steady_slide(f32::NAN, 90.0) && !steady_slide(90.0, f32::NAN));
+    }
+
+    /// plan() gives up when another thread has its state: one test at a time.
+    static ALONE: Mutex<()> = Mutex::new(());
+
+    const GUN: Shot =
+        Shot { gun: 7, ux: 1.0, uy: 0.0, tau: 1.2, flight: 0.6, along: 500.0, big: true, prox: false, going: false, key: 20 };
+
+    /// The gun at the left fires level; the ship slides at `vy` (down = positive).
+    fn go(ship: usize, t: f64, vy: f32, shots: &[Shot], boost: bool, missile: Option<(f32, f32)>) -> Option<Plan> {
+        let free = |_: f32, _: f32| false;
+        let wide = |_: f32, _: f32| 1000.0;
+        plan(ship, t, 0.0, vy, 30.0, shots, (0.0, 1.0), &free, &wide, None, None, None, missile, &[], true, boost, &|_, _| 0)
+    }
+
+    #[test]
+    fn big_gun_one_reversal_then_held() {
+        let _alone = ALONE.lock();
+        // a burst of 0.8 s, first round at t 101.2, the shells landed by 102.6
+        for (ship, boost, turn) in [(0x61, false, 100.7), (0x62, true, 100.95)] {
+            let (mut turned, mut vy) = (None, 100.0f32);
+            for i in 0..54 {
+                let t = 100.0 + i as f64 * 0.05;
+                let tau = (101.2 - t) as f32;
+                let shots = [Shot { tau: tau.max(0.05), going: tau <= 0.0, ..GUN }];
+                let p = go(ship, t, vy, if t < 102.0 { &shots[..] } else { &[] }, boost, None).unwrap();
+                if turned.is_none() && !p.soft {
+                    assert!(p.started && p.why == "reverse" && p.dy < -0.9 && p.boost);
+                    turned = Some(t);
+                }
+                // the slide first, then the same side to the last shell, also with the ship not turned round yet
+                assert_eq!(p.dy > 0.0, turned.is_none(), "t {t}");
+                if turned.is_some() {
+                    vy = (vy - 4.0).max(-120.0);
+                }
+            }
+            assert!((turned.unwrap() - turn).abs() < 0.06, "{turned:?}");
+        }
+    }
+
+    #[test]
+    fn the_gun_turns_to_another_ship() {
+        let _alone = ALONE.lock();
+        // it turns away before its first round: the side is dropped at once
+        assert!(go(0x63, 100.0, 100.0, &[Shot { tau: 0.45, ..GUN }], false, None).is_some_and(|p| p.started));
+        assert!(go(0x63, 100.1, 90.0, &[], false, None).is_some());
+        assert!(go(0x63, 100.4, 60.0, &[], false, None).is_none());
+        // in its burst: held until the rounds fired at us have landed (0.6 s + TAIL)
+        assert!(go(0x64, 100.0, 100.0, &[Shot { tau: 0.0, going: true, ..GUN }], false, None).is_some());
+        assert!(go(0x64, 100.8, 60.0, &[], false, None).is_some());
+        assert!(go(0x64, 101.0, 60.0, &[], false, None).is_none());
+    }
+
+    #[test]
+    fn new_burst_at_a_steady_slide() {
+        let _alone = ALONE.lock();
+        // A2, 30/12 22:18 log: held down since a burst, still sliding at a steady speed as the next one starts
+        let run = |ship: usize, going: bool, missile: Option<(f32, f32)>| {
+            let mut turns = Vec::new();
+            for i in 0..50 {
+                let t = 100.0 + i as f64 * 0.05;
+                // the first burst until 101, the next one's first round at 102.5
+                let next = (102.5 - t) as f32;
+                let shot = if t < 101.0 { Shot { tau: 0.1, going: true, ..GUN } } else { Shot { tau: next.max(0.05), going, ..GUN } };
+                let shots = if shot.tau <= LEAD { vec![shot] } else { Vec::new() };
+                if let Some(p) = go(ship, t, 100.0, &shots, false, missile) {
+                    if p.dy < 0.0 {
+                        turns.push(t);
+                    }
+                }
+            }
+            turns
+        };
+        let turns = run(0x71, false, None);
+        assert!(!turns.is_empty() && turns[0] >= 101.95 && turns[0] <= 102.1, "{turns:?}");
+        // never inside a burst, nor under a missile
+        assert!(run(0x72, true, None).is_empty());
+        assert!(run(0x73, false, Some((0.0, 1.0))).is_empty());
+    }
+
+    #[test]
+    fn a_change_under_way_goes_on() {
+        let _alone = ALONE.lock();
+        // the slide's speed 1.5 s before the choice and at it, the side then taken (down = positive)
+        let run = |ship: usize, from: f32, to: f32, gun: Shot| {
+            for i in 0..31 {
+                let v = from + (to - from) * i as f32 / 30.0;
+                go(ship, 100.0 + i as f64 * 0.05, 0.0f32.max(v), &[], false, None);
+            }
+            go(ship, 101.55, to, &[Shot { tau: 0.4, ..gun }], false, None).unwrap()
+        };
+        let p = run(0xa1, 30.0, 100.0, GUN);
+        assert!(p.why == "gaining" && p.dy > 0.9 && p.accel, "{}", p.why);
+        let p = run(0xa2, 130.0, 60.0, GUN);
+        assert!(p.why == "braking" && p.dy < -0.9 && !p.accel, "{}", p.why);
+        let p = run(0xa3, 100.0, 100.0, GUN);
+        assert!(p.why == "reverse" && p.dy < -0.9, "{}", p.why);
+        // 57 mm: braking goes on too
+        let small = Shot { big: false, key: 10, ..GUN };
+        assert_eq!(run(0xa4, 130.0, 60.0, small).why, "braking");
+        assert_eq!(run(0xa5, 30.0, 100.0, small).why, "speed up");
+    }
+
+    #[test]
+    fn never_toward_another_180() {
+        let _alone = ALONE.lock();
+        // gaining speed upward, as in a_change_under_way_goes_on, but a 180 mm enemy is up there
+        for (ship, there, name) in [(0x91, 0, "gaining"), (0x92, 2, "other 180 mm"), (0x93, 1, "edge ahead")] {
+            let mut first = None;
+            for i in 0..50 {
+                let t = 300.0 + i as f64 * 0.05;
+                let shots = [Shot { tau: (302.0 - t) as f32, ..GUN }];
+                let vy = -40.0 - 40.0 * (t - 300.0) as f32;
+                let free = |_: f32, _: f32| false;
+                let wide = |_: f32, _: f32| 1000.0;
+                let up = |_: f32, y: f32| if y < 0.0 { there } else { 0 };
+                let p = plan(ship, t, 0.0, vy, 30.0, &shots, (0.0, 1.0), &free, &wide, None, None, None, None, &[], true, false, &up);
+                if let Some(p) = p.filter(|p| !p.soft) {
+                    first = Some((p.why, p.dy));
+                    break;
+                }
+            }
+            let (why, dy) = first.unwrap();
+            assert!(why == name && if there > 0 { dy > 0.9 } else { dy < -0.9 }, "{why} {dy}");
+        }
+    }
+
+    #[test]
+    fn small_guns_speed_up() {
+        let _alone = ALONE.lock();
+        let small = Shot { big: false, key: 5, tau: 0.8, ..GUN };
+        let p = go(0x81, 100.0, 90.0, &[small], true, None).unwrap();
+        assert!(p.why == "speed up" && p.dy > 0.9 && !p.soft && !p.boost);
+        // a big gun's side is not given up for a small one
+        let first = go(0x82, 100.0, 90.0, &[Shot { tau: 0.3, ..GUN }], false, None).unwrap();
+        assert!(first.dy < -0.9);
+        for i in 1..18 {
+            // it fires at 100.3, its shells land by 100.9
+            let big = Shot { tau: 0.3 - i as f32 * 0.05, ..GUN };
+            let both = [Shot { gun: 9, ..small }, big];
+            let shots = if i <= 6 { &both[..] } else { &both[..1] };
+            assert!(go(0x82, 100.0 + i as f64 * 0.05, 60.0, shots, false, None).unwrap().dy < -0.9);
+        }
+    }
+
+    #[test]
+    fn proximity_slides_faster_first() {
+        let _alone = ALONE.lock();
+        let prox = Shot { prox: true, ..GUN };
+        let p = go(0x91, 100.0, -60.0, &[prox], false, None).unwrap();
+        assert!(p.soft && p.fast && p.dy < -0.9 && !p.boost);
+        assert!(!go(0x92, 100.0, -120.0, &[prox], false, None).unwrap().fast);
+        assert!(!go(0x93, 100.0, -60.0, &[GUN], false, None).unwrap().fast);
+    }
 }

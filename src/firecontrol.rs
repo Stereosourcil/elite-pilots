@@ -167,6 +167,42 @@ unsafe fn dump_done(ship: usize) {
     }
 }
 
+/// v1.38.70 (Stereosourcil, 31/12: "je manoeuvre pendant que je recharge (je poke un peu de temps en temps [...] pour pas
+/// garder mes chargeurs pleins pour rien) et quand je suis plein je cherche a m'approcher de l'ennemi pour lacher une
+/// salve qui fait mal"): beyond press::REFILL_DISTANCE an AK-100 fires a round only once its magazine is full again. The
+/// rounds fired at long range are as many as the reload gives, but the magazine is nearly full when the ship goes in
+/// (steer/press.rs). Closer, or dumping (sure of its aim), as before.
+/// Per gun: rounds loaded and since when; a gun that no longer reloads (no ammunition left) is not held.
+static SAVED: Mutex<Option<HashMap<usize, (f32, f64)>>> = Mutex::new(None);
+const SAVED_MARGIN: f64 = 2.0;
+
+/// The gun waits for its full magazine: `loaded` of `size` rounds, unchanged for `idle` s; `time` its reload time (s).
+fn waits_full(loaded: f32, size: f32, idle: f64, time: f32) -> bool {
+    size >= 2.0 && loaded < size - 0.5 && idle <= time as f64 + SAVED_MARGIN
+}
+
+unsafe fn saved(gun: usize, now: f64) -> bool {
+    let Some((_, size, time)) = foes::gun_stats(gun) else { return false };
+    let loaded = read::<f32>(gun + OFF_LOADED);
+    if !loaded.is_finite() {
+        return false;
+    }
+    let Ok(mut g) = SAVED.try_lock() else { return false };
+    let m = g.get_or_insert_with(HashMap::new);
+    if m.len() > 512 {
+        m.clear();
+    }
+    let e = m.entry(gun).or_insert((loaded, now));
+    if e.0 != loaded || now < e.1 {
+        *e = (loaded, now);
+    }
+    waits_full(loaded, size, now - e.1, time)
+}
+
+pub fn ak100_on() -> bool {
+    ENABLED.load(Ordering::Relaxed)
+}
+
 /// Longest burst point blank, and the share of randomness on the intervals.
 const BURST_MAX: f32 = 5.0;
 const JITTER: f32 = 0.2;
@@ -354,7 +390,8 @@ pub unsafe fn tick(ship: usize) {
     let mut stretched = 0u32;
     let mut held = 0u32;
     let mut distance: Option<f32> = None;
-    let dump = enabled() && dumping(ship);
+    // v1.38.89: a brawler on its target's weak side empties its magazines too (ELIMINATION)
+    let dump = enabled() && (dumping(ship) || steer::brawl::hits(ship));
     let mut dump_loaded = false;
     // v1.37.0: click by click within the dump range while not dumping
     let click = enabled() && !dump && {
@@ -363,6 +400,11 @@ pub unsafe fn tick(ship: usize) {
         range > 0.0 && d.is_finite() && d <= range
     };
     let mut clicked = false;
+    let now_s = read::<f64>(CLOCK);
+    let saving = enabled() && !dump && steer::press::saves(ship, now_s) && {
+        let d = *distance.get_or_insert_with(|| target_distance(ship));
+        d.is_finite() && d > steer::press::REFILL_DISTANCE
+    };
     for group in OFF_GUN_GROUPS {
         let (begin, end) = (read::<usize>(ship + group), read::<usize>(ship + group + 8));
         if !plausible(begin) || end <= begin || (end - begin) % LINK_SIZE != 0 || (end - begin) / LINK_SIZE > MAX_GUNS {
@@ -412,6 +454,14 @@ pub unsafe fn tick(ship: usize) {
                         vm.remove(&(ship + molot as usize));
                     }
                 }
+                continue;
+            }
+            if ak && saving && saved(gun, now_s) {
+                if t < HOLD_SECONDS {
+                    (gun as *mut u8).add(OFF_RATE_TIMER).cast::<f32>().write_unaligned(HOLD_SECONDS);
+                    held += 1;
+                }
+                guns.insert(gun, (t.max(HOLD_SECONDS), 0, 1));
                 continue;
             }
             // v0.87: the reserve: far away, the last RESERVE_SHARE of the magazine waits for close range
@@ -609,5 +659,20 @@ pub unsafe fn tick(ship: usize) {
                 );
             }
         }
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn far_rounds_wait_for_a_full_magazine() {
+        assert!(waits_full(3.0, 4.0, 1.0, 5.0) && waits_full(0.0, 4.0, 1.0, 5.0));
+        assert!(!waits_full(4.0, 4.0, 1.0, 5.0));
+        // no longer reloading: the last rounds are not kept for ever
+        assert!(!waits_full(2.0, 4.0, 7.5, 5.0));
+        // one round guns are not concerned
+        assert!(!waits_full(0.0, 1.0, 1.0, 5.0));
     }
 }

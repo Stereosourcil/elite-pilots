@@ -327,7 +327,7 @@ pub fn configure_cap(per_ally: u32) {
 }
 
 /// The ship a target link points at: the ship itself, or the owner of the part.
-unsafe fn target_ship(target: usize) -> Option<usize> {
+pub(crate) unsafe fn target_ship(target: usize) -> Option<usize> {
     if !plausible(target) {
         return None;
     }
@@ -345,9 +345,11 @@ pub(crate) unsafe fn in_level(body: usize) -> bool {
 
 /// `body` is a live missile.
 pub(crate) unsafe fn is_missile(body: usize) -> bool {
-    if !plausible(body) || read::<i32>(body + OFF_STATE) == 0 {
-        return false;
-    }
+    plausible(body) && read::<i32>(body + OFF_STATE) != 0 && missile_category(body)
+}
+
+/// `body` (not null) is a missile by its part record, whatever its state (one that is exploding included).
+pub(crate) unsafe fn missile_category(body: usize) -> bool {
     let stats: StatsFn = std::mem::transmute(STATS_LOOKUP);
     let record = stats(read::<i32>(body + OFF_BODY_STATS_ID));
     !record.is_null() && {

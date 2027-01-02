@@ -4,7 +4,8 @@
 
 MTRACK lines (every enemy missile flying at a friendly ship, ~4 per second) are linked into tracks (same target, the
 next point near the predicted one). A track hits when its target loses parts between 0.3 s before and 0.8 s after
-its last point with the missile then within 150 u of it. Ships come from the STRACK lines (shells.py).
+its last point with the missile then within 150 u of it, or when hf_ally reports it destroyed then (30/12: a ship
+killed at once leaves the STRACK lines at full health, and its missiles counted as dodged). Ships come from the STRACK lines (shells.py).
 """
 import collections
 import math
@@ -17,6 +18,8 @@ import shells
 
 RE_M = re.compile(r'MTRACK t (\S+) m \d+ x (\S+) y (\S+) v (\S+) (\S+) target (0x[0-9a-f]+) at (\S+) (\S+) r (\S+)')
 RE_COURSE = re.compile(r'COURSE t (\S+) \| (0x[0-9a-f]+) .*? rule (\S+)')
+RE_T = re.compile(r'STRACK t (\S+) \|')
+RE_LOST = re.compile(r'ALLY lost: c=(0x[0-9a-f]+) destroyed')
 RE_SPRINT = re.compile(r'SPRINT (0x[0-9a-f]+) t (\S+) (\S+) \| (\S+) s asked(, cut \((\w[\w ]*)\))?')
 
 
@@ -42,6 +45,20 @@ def load(path, starts):
             t0 = float(m.group(2))
             sprints[(b, m.group(1))].append((t0, t0 + float(m.group(4)), m.group(3), m.group(6)))
     return pts, course, sprints
+
+
+def destroyed(path, starts):
+    """(battle, ship) -> battle time of hf_ally's "ALLY lost: c=0x.. destroyed" line."""
+    out, t = {}, None
+    for l in open(path, encoding='utf-8', errors='replace'):
+        m = RE_T.search(l)
+        if m:
+            t = float(m.group(1))
+            continue
+        m = RE_LOST.search(l)
+        if m and t is not None:
+            out[(shells.battle_of(shells.secs(l[11:19]), starts), m.group(1))] = t
+    return out
 
 
 def link(points):
@@ -79,8 +96,9 @@ def last_before(seq, t, horizon):
 
 def analyse(path):
     frames, T, kinds, drops, rows = shells.analyse(path)
-    starts = [shells.secs(l[11:19]) for l in open(path, encoding='utf-8', errors='replace') if 'ALLY battle t=' in l]
+    starts = [shells.secs(l[11:19]) for l in open(path, encoding='utf-8', errors='replace') if 'ALLY battle start' in l]
     pts, course, sprints = load(path, starts)
+    dead = destroyed(path, starts)
 
     def ship(key, t):
         a = T.get(key)
@@ -106,7 +124,10 @@ def analyse(path):
             d_end = math.hypot(tr[-1][1] - s_end[0], tr[-1][2] - s_end[1])
             before, after = ship(key, te - 0.3), ship(key, te + 0.8)
             loss = 0.0 if before is None or after is None else max(0.0, before[4] - after[4])
-            hit = loss > 0 and d_end < 150
+            killed = d_end < 150 and key in dead and -0.3 <= dead[key] - te <= 0.8
+            if killed and before is not None:
+                loss = before[4]
+            hit = killed or (loss > 0 and d_end < 150)
             r = {'k': k, 'key': key, 'hit': hit, 'loss': loss if hit else 0.0, 'te': te, 'n': len(tr),
                  'd0': math.hypot(tr[0][1] - tr[0][5], tr[0][2] - tr[0][6])}
             # the ship and the missile about 1.5 s and 0.75 s before the end

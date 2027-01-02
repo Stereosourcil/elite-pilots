@@ -1,4 +1,4 @@
-Elite Pilots (hf_elite_pilots) 1.38.49 - comportements des alliés IA pour HighFleet (Steam 1.163)
+Elite Pilots (hf_elite_pilots) 1.38.97 - comportements des alliés IA pour HighFleet (Steam 1.163)
 ==========================================================================
 
 Nécessite hf_ally (sans lui il n'y a pas d'alliés en combat) ; ne touche pas
@@ -34,9 +34,9 @@ hf_ai continue d'appliquer ses esquives et l'évitement des missiles.
 
 Choix du profil : écran de planification du combat (combat planning).
   Au-dessus de chaque carte de vaisseau allié, un bouton
-  à cliquer bascule entre Standard et Artillerie.
-  Image du bouton : order_unset = Standard, un réticule = Artillerie
-  (fichier Modloader\config\elite_pilots_artillery.png ; modifiable avec
+  à cliquer passe de Standard à Artillerie, puis à Bagarreur.
+  Image du bouton : un bouclier = Standard, un réticule = Artillerie, deux épées = Bagarreur
+  (fichier Media\Elite_Pilots\artillery.png ; modifiable avec
   sprite_standard / sprite_artillery / sprite_artillery_file).
   Le choix est gardé pour ce vaisseau pendant toute la session de jeu.
 
@@ -50,7 +50,7 @@ Installation :
 
 behavior.json :
   enabled                 true/false
-  default_profile         "standard" ou "artillerie" (vaisseaux jamais cliqués)
+  default_profile         "standard", "artillerie" ou "bagarreur" (vaisseaux jamais cliqués)
   artillery_reach_factor  0.35..3.0 (défaut 0.8)
   artillery_max_distance  100..10000 (défaut 2500)
   artillery_keep_away     0..5000 (défaut 900) : rayon dans lequel les ennemis
@@ -2077,6 +2077,29 @@ behavior.json :
                           vise l'ennemi le plus proche (jamais un navire à
                           capturer). Il garde sa cible si elle est à moins de
                           100 u de plus que le plus proche. false = choix du jeu.
+  ally_ignore_burning     true/false (défaut true, 1.38.63) : l'allié ne prend pas
+                          pour cible un ennemi en incendie (réservoir en feu)
+                          tant qu'il en reste un autre (les navires qui n'ont que
+                          du 37 mm ne comptent pas, 1.38.94).
+  dodge_ignore_neighbours true/false (défaut true, 1.38.64) : pendant l'esquive d'un
+                          missile, l'allié ne se laisse plus dévier par les vaisseaux
+                          voisins, sauf s'il va en percuter un.
+  shot_by_calibre         true/false (défaut true, 1.38.67) : esquive des obus selon le
+                          calibre, avec l'instant de tir de chaque canon. Remplace
+                          shot_steady_reverse.
+  ally_salvo_approach     true/false (défaut true, 1.38.69) : chargeurs pleins et
+                          aucun tir ennemi imminent, l'allié s'approche de sa cible
+                          pour sa salve ; il recharge plus loin. Depuis 1.38.70, ses
+                          AK-100 gardent aussi leurs obus au-delà de 700 unités.
+  ally_decoy              true/false (défaut true, 1.38.73) : les alliés blindés
+                          s'approchent de certains ennemis pour attirer leur feu.
+  ally_rocket_reload_attack
+                          true/false (défaut true, 1.38.80) : les alliés attaquent un
+                          lance-roquettes pendant qu'il recharge.
+  ally_weak_side          true/false (défaut true, 1.38.81) : l'allié lâche sa salve
+                          du côté le moins blindé de sa cible.
+  ally_clear_guns         true/false (défaut true, 1.38.97) : l'allié se décale quand
+                          sa coque bouche le tir de ses plus gros canons.
   ally_ignore_light       true/false (défaut true, 1.38.8) : l'allié ne prend pas
                           pour cible un ennemi qui n'a que des canons du plus petit
                           calibre (37 mm, MDL_CANNON_30_6), tant qu'il reste un autre
@@ -2085,6 +2108,18 @@ behavior.json :
                           alliés et ennemis, encaissent comme le tien (dégâts x 0,6,
                           chaleur des explosions x 0,5, selon la difficulté).
                           ally_damage_taken s'y ajoute : le laisser à 1.
+  missile_full_damage     true/false (défaut true, 1.38.54) : l'explosion d'un
+                          missile ignore ce x 0,6 sur tous les vaisseaux, le tien
+                          compris (il faut ai_player_durability true).
+                          false = missiles réduits comme le reste par ce x 0,6.
+  all_damage_taken        nombre (défaut 0.8, 1.38.52) : en combat, tous les
+                          vaisseaux (le tien, alliés, ennemis) prennent ce facteur
+                          de dégâts, en plus des autres. Inchangés : dégâts des
+                          missiles (1.38.53), résistance des missiles,
+                          atterrissages, chaleur et incendies. 1 = comme avant.
+  combat_fuel_use         nombre (défaut 0.8, 1.38.52) : en combat, tous les
+                          vaisseaux consomment ce facteur de carburant. Carte et
+                          atterrissages : inchangés. 1 = comme avant.
   ally_gap_seconds        secondes (défaut 0.5, 1.38.27) entre deux alliés qui
                           entrent en combat, au lieu des 3 s de hf_ally. Changé
                           en mémoire, son fichier reste intact. 3 = hf_ally.
@@ -2101,6 +2136,10 @@ behavior.json :
                           trop lourds pour esquiver les obus gardent avec les
                           ennemis, sans dépasser la portée de leurs canons.
                           0 = comme avant.
+  heavy_loaded_distance   (défaut 1000, 1.38.50) : distance que les alliés Standard
+                          sans canon de 180 mm gardent avec un ennemi dont les
+                          180 mm sont chargés ou presque. 0 = comme avant.
+                          Depuis la 1.38.74, seulement s'il a du proximity fuse.
   missile_flee            true/false (défaut true, 1.38.39) : quand il ne peut
                           pas couper la route du missile, l'allié fuit à
                           l'opposé avec une traînée de flares.
@@ -2120,7 +2159,11 @@ behavior.json :
                           800 u, sans UNDER ni OVER près de lui. Depuis la
                           1.38.20, un allié Standard tient vraiment cette
                           distance (HEAVYHOLD) et ne fonce plus dessus (STRIKE).
+                          Depuis la 1.38.74, seulement s'il a du proximity fuse.
                           0 = règle coupée.
+  big_guns_ak100_min      (défaut 4, 1.38.56) : un allié avec un canon de 180 mm vise
+                          avant tout un ennemi qui a au moins ce nombre d'AK-100 en
+                          état. 0 = non. Demande big_guns_big_targets true.
   big_guns_big_targets    true/false (défaut true, refait en 1.38.22) : un allié
                           qui a un canon de cette clé (180 mm) en état vise
                           l'ennemi qui a le plus de pièces, avec tous ses
@@ -2151,7 +2194,8 @@ behavior.json :
   guns_own_missiles       true/false (défaut true, 1.38.30) : un allié ne tire
                           pas sur un missile qui ne le suit pas, sauf s'il n'a
                           que des 37 mm et si aucun ami n'est dans la ligne de
-                          tir (1.38.31).
+                          tir (1.38.31). Il ne tire sur les missiles qu'au
+                          37 mm ou en obus proximity (1.38.92).
   sprint_own_missiles     true/false (défaut true, 1.16.0) : un allié ne lance
                           ses Sprint que sur un missile qui le poursuit
                           (SPRINTHOLD).
@@ -2268,11 +2312,13 @@ behavior.json :
   sprite_standard         image du bouton en Standard (défaut "order_unset")
   sprite_artillery        image du bouton en Artillerie (défaut "order_bombing_on")
   sprite_artillery_file   fichier image du bouton en Artillerie, depuis le dossier du jeu
-                          (défaut "Modloader\\config\\elite_pilots_artillery.png") ; vide ou
+                          (défaut "Media\\Elite_Pilots\\artillery.png") ; vide ou
                           absent = sprite_artillery
   sprite_standard_file    pareil pour le bouton Standard (défaut
-                          "Modloader\\config\\elite_pilots_standard.png") ; vide ou
+                          "Media\\Elite_Pilots\\standard.png") ; vide ou
                           absent = sprite_standard
+  sprite_brawler / sprite_brawler_file  pareil pour le bouton Bagarreur (défauts
+                          "order_support_on" et "Media\\Elite_Pilots\\brawler.png")
   button_offset_x/y       décale les boutons (unités écran, y vers le bas)
   require_hf_ai           true/false (défaut false depuis 1.28.4) : true = le jeu se
                           ferme avec un message si hf_ai n'est pas chargé
@@ -2517,13 +2563,13 @@ Résultat 1.26.2 (log 15/12 17:11, 30 combats, même comportement que 1.26.1) : 
   contre 12-15 % quand elle tenait).
   - shot_reverse_lead (défaut 1.25) : combien de secondes avant le tir l'allié choisit son côté (l'inversion contre
     sa glissade). Avant, il garde sa glissade en travers (COURSE : rule SLIDE, anti keep slide). Toi : 0,5.
-  - shot_same_line_keep (défaut false) : un autre vaisseau qui tire à moins de 30° de la ligne du côté tenu ne fait
+  - (retiré en 1.38.68) shot_same_line_keep (défaut false) : un autre vaisseau qui tire à moins de 30° de la ligne du côté tenu ne fait
     plus rechoisir le côté (avant : tout autre tireur le faisait).
-  - shot_recross (défaut false) : pendant la rafale, si les 3 derniers obus du même tireur passent de plus en plus
+  - (retiré en 1.38.68) shot_recross (défaut false) : pendant la rafale, si les 3 derniers obus du même tireur passent de plus en plus
     près (le dernier à moins de 80 u) : avec le sprint en cours, moteurs libres et sous 220 u/s, un boost ; sinon
     une seule inversion à travers la ligne de tir, tenue jusqu'à la fin de la rafale (au moins 1 s). Ligne RECROSS
     (speed up / reverse asked / reversed).
-  - shot_pre_slide (défaut false) : un canon qui vise l'allié et tire dans 1,25 à 2,5 s : glissade en travers de sa
+  - (retiré en 1.38.68) shot_pre_slide (défaut false) : un canon qui vise l'allié et tire dans 1,25 à 2,5 s : glissade en travers de sa
     ligne, sans sprint ni boost (moitié du cap), dans le sens de la glissade, sinon loin d'un ennemi proche, sinon
     du côté le plus dégagé (anti pre-slide).
 
@@ -2536,7 +2582,7 @@ Résultat 1.26.2 (log 15/12 17:11, 30 combats, même comportement que 1.26.1) : 
   reste couvert par LOW et la garde du sol ; la grille des points dégagés (OPEN) évite toujours les coins.
 
 1.28.3 (16/12) : nouveau réglage, coupé par défaut (pilotage inchangé), pas encore testé.
-  - shot_locked_reverse (défaut false) : quand un moteur de l'allié est bloqué (surchauffe) et qu'il glisse en travers
+  - (retiré en 1.38.68) shot_locked_reverse (défaut false) : quand un moteur de l'allié est bloqué (surchauffe) et qu'il glisse en travers
     d'un tir qui arrive, le côté choisi est toujours l'inversion contre sa glissade, au lieu du côté de la rafale
     précédente, de sa route ou d'un côté plus dégagé. Exceptions : ce côté est bloqué (mur, sol, plafond) ou mène vers
     un missile ou un ennemi proche. Log : anti « locked reverse ». Logs du 16/12 : moteur bloqué, 28 % des obus
@@ -3194,6 +3240,426 @@ Résultat 1.26.2 (log 15/12 17:11, 30 combats, même comportement que 1.26.1) : 
   - Réglage special_ammo_armor. Lignes SHELL dans le log.
 
 1.38.49 (27/12) - Compatibilité avec hf_shipworks_extended
-  - Avec ce mod, le bouton Artillerie pouvait rester sans effet : les deux mods modifiaient la même
-    instruction du jeu. Elite Pilots intercepte maintenant le clic juste avant, à un endroit que
-    l'autre mod ne touche pas.
+  - Avec ce mod, le bouton qui fait passer un allié de Standard à Artillerie pouvait rester sans
+    effet : les deux mods modifiaient la même instruction du jeu. Elite Pilots intercepte maintenant
+    le clic juste avant, à un endroit que l'autre mod ne touche pas.
+
+1.38.50 (27/12) - Alliés légers loin des gros canons
+  - Des alliés légers s'approchaient des ennemis qui ont des canons de 180 mm et beaucoup de 37 mm.
+    45 logs : 8 % de dégâts par minute entre 800 et 1000, 3 % entre 1000 et 1300.
+  - Un allié Standard sans 180 mm reste à 1000 de ces ennemis quand leurs 180 mm sont chargés ou le
+    seront dans moins de 2 s, et à 800 pendant qu'ils rechargent (moins pour les alliés qui n'ont que
+    du 37 ou du 57 mm, pour qu'ils puissent tirer).
+  - Quand rien ne le menace, il ne va plus vers ces ennemis et ne passe plus près d'eux pour en
+    rejoindre un autre.
+  - Quand les deux côtés d'une esquive se valent, il prend celui qui l'éloigne d'eux.
+  - Bombardiers légers et alliés avec du 180 mm : inchangés.
+  - Réglage heavy_loaded_distance (0 = comme avant). Tag HEAVYLOADED dans les lignes COURSE.
+
+1.38.51 (27/12) - Missile qui lâche l'allié : plus de freinage sur sa route
+  - Log de 13:19, dernier combat : un missile lâche un allié 2 s avant de passer. L'allié sortait déjà
+    de sa route, mais il gardait le côté choisi quand le missile le suivait, à l'opposé. Il a freiné
+    de 82 à 35 u/s sur la route du missile : touché, réservoir en feu.
+  - Quand le missile le plus proche ne suit plus l'allié, le côté calculé pour un missile qui va tout
+    droit remplace l'ancien, seulement s'il va dans le sens de la glissade (jamais de demi-tour).
+  - Tant que le missile suit l'allié, rien ne change.
+
+1.38.52 (27/12) - Vaisseaux plus résistants, moins de carburant en combat
+  - Demande : « augmenter un peu la résistance aux dégâts pour tout le monde » et réduire la
+    consommation de carburant, puisque les combats dureront plus longtemps.
+  - En combat, tous les vaisseaux (le tien, alliés, ennemis) prennent 0,8 fois les dégâts : environ
+    25 % de coups en plus. Après le blindage : un obus qui perçait perce toujours.
+  - En combat, tous les vaisseaux consomment 0,8 fois le carburant.
+  - Carte, atterrissages, résistance des missiles, chaleur et incendies : inchangés.
+  - Réglages all_damage_taken et combat_fuel_use. Lignes ALLDMG et COMBATFUEL au démarrage.
+
+1.38.53 (27/12) - Les missiles gardent leurs dégâts normaux
+  - Demande : « garder les dégâts normaux des missiles, je veux que ceci reste létal ».
+  - L'explosion d'un missile n'est plus réduite par all_damage_taken, quel que soit le vaisseau
+    touché. Obus, roquettes et bombes : toujours x 0,8.
+  - Ligne ALLDMG « first missile hit ... not reduced » dans le log.
+
+1.38.54 (27/12) - Missiles plus dangereux
+  - Demande : missiles « trop faibles ».
+  - L'explosion d'un missile n'est plus réduite non plus par le x 0,6 qui protège les vaisseaux :
+    environ 67 % de dégâts en plus, sur tous les vaisseaux, le tien compris.
+  - La chaleur des explosions garde son x 0,5. Obus, roquettes et bombes : inchangés.
+  - Réglage missile_full_damage. Ligne MISSILEDMG au démarrage.
+
+1.38.55 (28/12) - Glissade lente contre les lance-roquettes
+  - Méthode de Stereosourcil : partir doucement de côté avant le tir, puis accélérer un peu tout du long.
+  - Environ 1,25 s avant le tir d'un lance-roquettes qui le vise, l'allié commence à glisser en travers,
+    du côté où il va déjà, sans dépasser 80 u/s. Une fois les roquettes parties, il continue du même
+    côté en gagnant environ 35 u/s par seconde, sans demi-tour.
+  - Pleine poussée et boost seulement si une roquette va toucher dans la seconde.
+  - Il change de côté pour un mur, le sol, le plafond, un ennemi trop près ou un missile.
+  - Obus et missiles : inchangés, et ils passent avant. Lignes GLIDE dans le log.
+
+1.38.56 (28/12) - Les 180 mm visent d'abord les ennemis à 4 AK-100
+  - Demande : ces ennemis sont dangereux pour les vaisseaux légers.
+  - Un allié avec un canon de 180 mm en état vise en priorité un ennemi qui a au moins 4 AK-100 en
+    état, même si un autre ennemi est plus gros ou plus près. Tous ces alliés visent le même.
+  - Il le garde jusqu'à sa destruction, ou jusqu'à ce qu'il lui reste moins de 2 AK-100.
+  - Sans ennemi de ce type : comme avant (le plus gros, ou le plus proche à moins de 450 u).
+  - Réglage big_guns_ak100_min. Lignes TARGET « 180 mm guns, AK-100 » dans le log.
+
+1.38.57 (30/12) - Les alliés n'utilisent plus le FSS sous le feu
+  - Demande : « avant d'utiliser le fss, il faut que l'allié soit sûr de ne pas être sous le feu ».
+  - Dans 5 logs, 29 charges sur 35 étaient parties avec des obus ou roquettes en approche. 7 fois,
+    le même vaisseau en a dépensé une deuxième dans les 6 s.
+  - L'allié attend maintenant que plus rien n'arrive sur lui (obus, roquette, missile) pendant
+    1,5 s. Si un canon est sur le point de lui tirer dessus, il attend 4 s de calme.
+  - Inchangé : seulement pour un réservoir en feu près d'un module, et jamais la dernière charge.
+  - La ligne FSS du log indique combien de temps l'allié a attendu.
+
+1.38.58 (30/12) - Boost à 2,0 par coups courts, comme toi
+  - Tes questions : « pourquoi plafonner à 1,6, moi à 2 je prends pas feu », puis « essaie de voir
+    précisément ma façon d'utiliser le boost ». Le plafond visait d'anciens boosts à 3,0.
+  - 6404 de tes boosts (18 au 30/12) : 0,5 s en général. Contre un missile, vers 1,1 s avant qu'il
+    passe. Avant un tir, environ 1 s avant, pendant 0,8 s. Contre un obus, dans la dernière demi-seconde.
+  - Les alliés esquivent maintenant à 2,0 : 0,5 s contre un missile à moins de 1,2 s ou un obus en
+    approche, 0,65 s avant un tir, 0,3 s pour les petits coups (SHELLTAP). Avant : 1 s à 1,6.
+  - Un coup court à 2,0 chauffe moins (environ 140° au lieu de 180°).
+  - Inchangé : pas de boost moteurs chauds, coupure vers 300°, pas de boost en glissade (GLIDE). Les
+    boosts qui n'esquivent rien d'immédiat restent à 1,6.
+  - dodge_boost reste le maximum. La ligne COURSE affiche « boost 2 » pendant ces coups.
+
+1.38.59 (30/12) - Un missile qui va toucher l'allié passe avant les obus, même s'il ne le suit pas
+  - Ta correction (log du 30/12, 18:20) : « Même si le missile ne le suivait pas, pourquoi ne l'a-t-il
+    pas évité ? » A2 avait choisi le bon côté, mais l'esquive des obus l'envoyait de l'autre.
+  - Quand un missile qui ne suit pas l'allié va passer sur lui dans les 2 s, il décide du cap jusqu'à
+    son passage, et l'allié garde le même côté.
+  - Les obus sont esquivés du côté qui éloigne aussi du missile.
+  - Inchangé : un missile qui suit l'allié passe toujours en premier. Les bords, le sol et le plafond
+    gardent leurs règles.
+  - Ligne STRAYFIRST dans le log, et la même étiquette dans les lignes COURSE.
+
+1.38.60 (30/12) - Les moteurs restent froids pour le boost contre les missiles
+  - Une vieille règle (1.6) laissait les moteurs monter à 1,6 pendant toute l'esquive d'un missile,
+    jusqu'à 3,5 s avant son arrivée. Tu ne l'aimes pas : elle est supprimée.
+  - Log du 30/12, 19:12 : un allié a chauffé de 154 à 262° pour un missile qui ne le suivait pas. Il
+    n'avait plus de boost contre les deux qui le suivaient, et il a été détruit.
+  - Maintenant : pleine puissance (1,0) de loin, puis le coup court à 2,0 à moins de 1,2 s.
+  - Inchangé : les esquives spéciales (plusieurs missiles, passage devant un missile) gardent leur boost
+    à 1,6, limité dans le temps.
+
+1.38.61 (30/12) - Un seul côté d'esquive, commun aux règles contre les missiles
+  - Log du 30/12, 19:30 : A2 a changé de côté trois fois en moins d'une seconde contre deux missiles.
+    Il est passé de 188 à 69 u/s, a été touché, puis détruit.
+  - L'hésitation avait déjà été corrigée, mais règle par règle. Elles partagent maintenant le côté
+    choisi par l'esquive de base (MBEAM), jusqu'au passage des missiles.
+  - SALVO et CROSS prennent ce côté. MJINK, qui part contre l'élan, ne se lance plus s'il l'inverse.
+  - L'allié ne change de côté que si le sol, le plafond, un bord ou un ennemi bloque, ou pour un
+    nouveau missile qui lui laisse le temps de tourner.
+  - Inchangé : le léger plongeon avant le coup vers le haut (DIP, UPTURN), les flares et les boosts.
+  - Sur 759 esquives (26 au 30/12) : 7 % de touchés sans changement de côté, 15 % avec un, 19 % avec
+    deux ou plus.
+  - Dans le log : « one side » dans les lignes SALVO et CROSS.
+
+1.38.62 (30/12) - Poussée limitée à 100 % hors esquive
+  - Hors sprint, rien ne limitait la poussée demandée par le pilote automatique : elle montait jusqu'à
+    200 % pour un simple déplacement, sans aucune menace.
+  - Logs du 30/12 : ces poussées causaient 24 % des montées de température. Dans 66 % des cas, l'allié
+    était déjà à 200° ou plus quand une menace arrivait, donc trop chaud pour booster contre un missile.
+  - Hors esquive, l'allié reste maintenant à 100 % au plus. Il refroidit en se déplaçant.
+  - Inchangé : les boosts et la poussée des esquives (obus et missiles).
+  - Exceptions : près du sol, en chute ou en retraite, il garde toute sa poussée.
+  - Dans le log : « EASY » dans les étiquettes de COURSE.
+
+1.38.63 (30/12) - Les alliés laissent brûler un ennemi en incendie
+  - Un ennemi en incendie (réservoir en feu) n'est plus pris pour cible : l'allié passe à un autre.
+  - Vaut pour tous les alliés : cible la plus proche, canons de 180 mm et bombardiers légers.
+  - Si l'ennemi éteint son feu, il redevient une cible.
+  - S'il ne reste que des ennemis en incendie, l'allié continue à leur tirer dessus.
+  - L'allié garde ses distances et esquive leurs tirs comme avant : un ennemi en feu tire encore.
+  - Réglage ally_ignore_burning (true). Ligne TARGET : « burning enemies skipped ».
+
+1.38.64 (30/12) - L'esquive d'un missile n'est plus freinée par les vaisseaux voisins
+  - Le jeu écarte chaque allié des vaisseaux dont il se rapproche. Cette poussée peut peser 2 à 4 fois
+    plus que la direction de l'esquive : l'allié freinait alors juste avant l'impact.
+  - Log du 30/12, 21:46 : A2, entre le joueur et A1, est passé de 184 à 117 u/s avant d'être touché.
+  - Sur 102 fins de missile (14 logs) : 6 % de touchés sans poussée contraire, 32 % avec.
+  - Pendant l'esquive d'un missile, l'allié ignore maintenant cette poussée.
+  - Exception : s'il doit passer à moins de 60 u d'un vaisseau dans les 2 s, il s'en écarte comme avant.
+  - Le reste du temps, l'anti-collision du jeu est inchangée.
+  - Réglage dodge_ignore_neighbours (true). Dans le log : lignes « AVOID ».
+
+1.38.65 (30/12) - Le coup vers le haut n'est plus abandonné quand un tir arrive
+  - Log du 30/12, 21:46 : contre le premier missile, A2 avait commencé la petite plongée qui prépare le
+    coup vers le haut. Il l'a abandonnée pour un tir ennemi, puis le missile l'a touché.
+  - Pourtant, l'esquive de ce tir allait aussi vers le haut.
+  - Maintenant, dans ce cas, l'allié part tout de suite vers le haut, avec un boost si ses moteurs sont
+    assez froids.
+  - Si le tir s'esquive vers le bas ou sur le côté, rien ne change.
+  - Logs du 26 au 30/12 : premier missile touché 12 % du temps après une plongée suivie du coup vers le
+    haut, 31 % (9 sur 29) quand elle était abandonnée pour un tir à esquiver vers le haut.
+  - Dans le log : « up now » dans les lignes DIP.
+
+1.38.66 (30/12) - Sous une rafale, l'allié ne glisse plus à vitesse constante
+  - Log du 30/12, 22:18 : A2 plongeait à vitesse constante entre deux rafales du même canon. L'ennemi
+    visait donc en dessous de lui, là où il allait arriver. Il aurait dû monter.
+  - Logs du 26 au 30/12, obus bien visés : 51 % touchent un allié qui garde sa vitesse, 6 % quand il
+    inverse nettement.
+  - Maintenant, si l'allié glisse à vitesse constante depuis plus d'une seconde et que le même canon
+    tire encore, il inverse une fois, puis garde ce nouveau côté.
+  - S'il est encore en train d'accélérer, il continue dans le même sens.
+  - Pas d'inversion contre des roquettes, avec un missile proche, ou si l'autre côté est bloqué.
+  - Réglage shot_steady_reverse (true). Dans le log : lignes « RECROSS ... steady slide reversed ».
+
+1.38.67 (31/12) - Esquive des obus selon le calibre
+  - L'instant de tir est lu canon par canon : l'ennemi n'ouvre le feu qu'avec un chargeur plein, puis
+    attend 1,5 s après la détente. Avant, un seul obus chargé suffisait pour croire à un tir.
+  - 100, 130, 180 et 230 mm : l'allié glisse en travers, inverse une seule fois 0,5 s avant le premier
+    obus (0,25 s si le boost est prêt), puis garde ce sens jusqu'au dernier obus.
+  - 37 et 57 mm : il accélère le long de sa glissade, sans que cette règle demande de boost.
+  - Obus proximity : il prend d'abord de la vitesse (110 unités/s) et s'écarte du canon s'il est à moins
+    de 900 unités, pour passer plus loin des obus.
+  - Jamais d'inversion en pleine rafale. Avant une nouvelle rafale, il inverse si sa glissade est
+    restée constante. Remplace la règle de la 1.38.66, qui tournait environ 1 s trop tôt.
+  - Réglage shot_by_calibre (true), qui remplace shot_steady_reverse. Dans le log : « calibre » à la fin
+    des lignes ANTI, et « new burst, steady slide reversed ».
+
+1.38.68 (31/12) - Nettoyage du code de l'esquive des obus
+  - Quatre options éteintes sont retirées : shot_same_line_keep, shot_recross, shot_pre_slide et
+    shot_locked_reverse. L'ancienne orbite autour du tireur, désactivée depuis la 0.90, aussi.
+  - Le pilotage ne change pas.
+
+1.38.69 (31/12) - Demi-tour au bon moment, missile perdu vu plus tôt, approche pour la salve
+  - Obus : l'allié ne se retourne avant une rafale que si sa vitesse est stable. S'il accélère déjà, il
+    continue ; s'il freine déjà, il continue de freiner. Avant, son demi-tour en pleine accélération le
+    ramenait là où l'obus arrivait (50 % des rafales touchaient, contre 25 % en continuant).
+  - Missile qui ne vise pas l'allié : sa propre vitesse compte maintenant pour savoir s'il va le croiser,
+    et le moment du passage est le vrai. Il freine donc plus tôt et reste de son côté.
+  - Approche : chargeurs presque pleins et aucun ennemi sur le point de lui tirer dessus, l'allié va vers
+    sa cible, jusqu'à 450 unités, et lâche sa salve. Ensuite il recharge à plus de 700 unités.
+  - Sans boost ni sprint. Rien ne change face aux 180 mm, pour les vaisseaux lents et l'Artillerie.
+  - Réglage ally_salvo_approach (true). Dans le log : « gaining » et « braking » dans les lignes ANTI,
+    lignes PRESS, tags PRESS et REFILL.
+
+1.38.70 (31/12) - Salve gardée pour l'approche, esquive loin des 180 mm, premier missile d'abord
+  - Salve : à plus de 700 unités, un AK-100 allié ne tire que lorsque son chargeur est de nouveau plein. Il
+    garde ainsi presque tous ses obus pour l'approche, qui commence à 70 % au moins (avant, souvent 25 %).
+    Plus près, ou quand il est sûr de toucher, il tire comme avant.
+  - Obus : l'esquive d'un tir ne mène plus un allié léger vers un autre ennemi armé de 180 mm.
+  - Missiles : un missile qui vise quelqu'un d'autre mais passe sur l'allié en premier est esquivé d'abord,
+    même si un autre, verrouillé sur lui, arrive ensuite.
+  - Dans le log : « other 180 mm » dans les lignes ANTI, tag STRAYFIRST.
+
+1.38.71 (31/12) - Missiles près des bords
+  - Obus : avant une rafale, si un côté de l'esquive finit près d'un bord de l'arène (côtés, plafond ou sol)
+    et pas l'autre, l'allié prend l'autre. Près d'un bord, un missile le touchait trois fois plus souvent.
+  - Missiles : près d'un bord, l'allié ne freine plus devant un missile qui passera avant qu'il doive
+    s'arrêter. Il garde sa vitesse, sans accélérer.
+  - Dans le log : « edge ahead » dans les lignes ANTI, lignes HOLDSPEED.
+
+1.38.72 (31/12) - Pas de demi-tour tardif près des bords
+  - Missiles : si un demi-tour n'a plus le temps de se finir avant le missile, l'allié garde son sens même
+    près d'un bord. S'il manque de place, il longe le bord au lieu de repartir en arrière.
+  - Il ne fait demi-tour que s'il n'a vraiment plus de place, ou si le missile est encore loin.
+  - Dans le log : lignes EDGEKEEP, « on near the edge » (CROSS), « edge, too late to turn » (SALVO).
+
+1.38.73 (31/12) - Les alliés blindés attirent le feu
+  - Un allié avec au moins 4 AK-100 et 10 plaques d'armure s'approche des ennemis qui n'ont que du 37 ou du
+    57 mm.
+  - Un allié lent avec au moins 20 plaques s'approche des ennemis à 180 mm dont la munition spéciale est le
+    proximity fuse. Si c'est du perforant, il garde ses distances.
+  - Il vient jusqu'à être le plus proche de l'ennemi d'environ 200 unités, jamais à moins de 450. Les ennemis
+    visent presque toujours le vaisseau le plus proche. Sans boost, et il esquive comme avant.
+  - Il arrête s'il est en feu, s'il a perdu la moitié de ses plaques, ou si un autre ennemi plus dangereux est
+    trop près.
+  - Réglage ally_decoy (true). Dans le log : lignes DECOY, tags DECOY et DECOYIN.
+
+1.38.74 (31/12) - Distance face aux 180 mm : seulement s'ils ont du proximity fuse
+  - Les alliés gardent leurs distances avec un ennemi à 180 mm seulement si sa munition spéciale est le
+    proximity fuse. Un gros obus normal ou perforant s'évite sans rester loin.
+  - Face aux autres 180 mm, ils s'approchent, attaquent et esquivent comme contre n'importe quel ennemi.
+  - Dans le log : « with proximity shells yes / no » dans les lignes CALIBRE.
+
+1.38.75 (31/12) - Les alliés lents très blindés attirent vraiment le feu
+  - Un allié lent avec au moins 20 plaques ne se replie plus à cause des missiles ou des visées quand il
+    attire le feu d'un 180 mm à proximity fuse. Il se replie toujours s'il a perdu trop de pièces, et il
+    arrête s'il est en feu ou s'il a perdu la moitié de ses plaques.
+  - Un autre ennemi dangereux ne l'empêche d'y aller qu'à moins de 500 unités de sa place (avant 700), et ne
+    l'arrête qu'à moins de 450.
+  - Il se place plus près de l'ennemi que toi, jusqu'à 300 unités (avant 450).
+  - Alliés à AK-100 contre les 37 et 57 mm : inchangés. Dans le log : tag BRAVE.
+
+1.38.76 (31/12) - Attirer le feu : l'allié n'abandonne plus quand l'ennemi recharge
+  - L'allié arrêtait d'approcher dès que l'ennemi avait vidé ses canons, donc après chaque salve, puis
+    reculait ou partait vers un autre ennemi. Il continue maintenant à s'approcher pendant la recharge.
+
+1.38.77 (31/12) - L'allié lourd approche plus vite, sans boost
+  - Un allié lent très blindé qui va attirer le feu d'un 180 mm à proximity fuse vise jusqu'à 140 u/s (avant,
+    environ 60), moteurs à 100 % au plus.
+  - Il ralentit avant d'arriver à sa place. Dès qu'il esquive, rien ne change.
+
+1.38.78 (31/12) - Attirer le feu des 37 et 57 mm : tous les alliés très blindés
+  - Un allié avec au moins 20 plaques d'armure s'approche des ennemis qui n'ont que du 37 ou du 57 mm. Il ne
+    faut plus d'AK-100 (avant : 4 AK-100 et 10 plaques). Un Paladin Mk2 en a 24.
+  - S'il est lent et qu'il y a aussi un 180 mm à proximity fuse, il va vers celui-là d'abord.
+
+1.38.79 (31/12) - Attirer le feu des 37 et 57 mm : à partir de 17 plaques
+  - Le seuil passe de 20 à 17 plaques. Face au 180 mm à proximity fuse, il reste à 20 (alliés lents).
+  - C'est le nombre de plaques au début du combat qui compte : l'allié n'arrête plus dès qu'il passe sous le
+    seuil, seulement quand il en a perdu la moitié.
+
+1.38.80 (31/12) - Attaque des lance-roquettes pendant leur recharge
+  - Un lance-roquettes met environ 19 s à recharger. Les alliés restaient à plus de 1000 unités pendant ce
+    temps. Maintenant, dès que tous ses lanceurs sont vides, ils foncent dessus, sans boost.
+  - Ils se placent à 300 unités sous l'ennemi si son dessous est sans armure (Gladiator MRL), ou au-dessus si
+    c'est le dessus. Sinon ils approchent tout droit jusqu'à 450 unités.
+  - Ils s'éloignent 4 s avant la salve suivante. Pas pour les alliés lents, ni près d'un 180 mm à proximity
+    fuse. Ils esquivent comme avant.
+  - L'armure du dessus et du dessous est lue sur plusieurs mesures : une seule se trompait quand l'ennemi
+    penchait. Plus de passage au-dessus d'un ennemi dont le dessous est moins blindé que le toit.
+  - Réglage ally_rocket_reload_attack (true). Dans le log : lignes REARM, tag REARM.
+
+1.38.81 (31/12) - Se placer face au côté le moins blindé
+  - Quand un allié s'approche pour lâcher sa salve, il arrive du côté de sa cible qui a le moins d'armure,
+    au lieu d'aller tout droit. Huit côtés sont comparés, et relus toutes les 5 s : une plaque détruite
+    ouvre un nouveau côté.
+  - Il ne passe jamais devant l'ennemi pour y aller : il choisit parmi les côtés à sa portée, à 450 unités.
+  - Pendant la recharge, entre deux places aussi bonnes, il prend celle du côté le moins blindé.
+  - Les esquives et les distances ne changent pas. La visée non plus.
+  - Réglage ally_weak_side (true). Dans le log : lignes WEAKSIDE, tag WEAKSIDE.
+
+1.38.82 (31/12) - Plus de boosts pour rien
+  - Un canon « en rafale » qui ne tire plus depuis 0,8 s ne compte plus. Avant, l'allié pouvait pousser à
+    fond plusieurs secondes contre une rafale finie (log 19:59 : 8 s de trop).
+  - Si l'ennemi change de cible, l'allié garde son esquive seulement le temps que les derniers obus tirés
+    vers lui passent. Si l'ennemi se tourne vers lui en pleine rafale, il esquive tout de suite.
+  - Visé par 2 ennemis ou plus, il n'accélère que si l'un d'eux tire dans les 2 s, et jamais vers un 180 mm
+    à proximity fuse. Un missile qui arrive compte toujours.
+  - Il attaque un ennemi exposé à sa vitesse normale.
+  - L'accélération s'arrête en 0,3 s après le danger (avant : 1 s).
+  - Dans le log : lignes SILENTGUN (l'état du canon qui s'est arrêté).
+
+1.38.83 (31/12) - Canons bloqués par leur coque, départ plus tôt avant les roquettes
+  - Avec hf_qol, un canon ne tire pas à travers la coque de son propre vaisseau. L'allié n'esquive plus un
+    canon ennemi bloqué ainsi. Il en tient compte dès qu'il est dégagé, ou à 5 degrés de l'être.
+  - Lance-roquettes qui recharge : l'allié repart 7 s avant la salve suivante (avant : 4 s) et n'entre plus
+    s'il reste moins de 9 s.
+  - Il n'entre pas, ou il repart, quand un autre lance-roquettes à portée va tirer.
+  - Dans le log : lignes HULLBLOCK (canon bloqué, ou qui a tiré quand même).
+
+1.38.84 (31/12) - Les alliés s'approchent des 180 mm pendant leur recharge
+  - Un 180 mm ne tire qu'avec son chargeur plein, mais les alliés le croyaient prêt dès le premier obus : ils
+    repartaient à 1000 u 3 à 4 s après la salve, alors que la suivante vient 11,7 s après.
+  - Ils s'éloignent maintenant 4,5 s avant le tir suivant.
+  - Pendant la recharge, un allié aux chargeurs pleins avance jusqu'à 600 u d'un 180 mm à proximity fuse pour
+    sa salve, puis ressort. Si cet ennemi a aussi des 37 ou 57 mm, il garde la distance d'avant (800 u).
+  - Les alliés lents ne sont pas concernés.
+  - Dans le log : « its 180 mm guns reload » dans les lignes PRESS.
+
+1.38.85 (01/01) - Flares immédiats quand les moteurs sont bloqués
+  - Un allié aux moteurs bloqués par la chaleur ne peut presque plus esquiver, mais le mod comptait encore sur
+    l'esquive s'il allait assez vite en travers du missile : aucun flare ne partait.
+  - Moteurs bloqués, il lâche maintenant ses flares dès que le missile est à moins de 4 s, sans attendre.
+  - Il peut encore en lâcher jusqu'à 1,2 s avant le missile (1,5 s sinon). Pas plus tard : un flare tiré trop
+    près attire le missile sur le vaisseau.
+  - Moteurs libres : rien ne change.
+  - Dans le log : « engines locked » dans les lignes FLAREVOLLEY.
+
+1.38.86 (01/01) - Meilleur rythme des alliés légers face aux 180 mm à proximity fuse
+  - Ils repartaient toujours 4,5 s avant le tir, alors qu'ils avançaient encore : ils étaient au plus près juste
+    avant la salve, et au plus loin juste après.
+  - Le moment du départ est maintenant calculé selon la distance, leur élan et l'avancée de l'ennemi, pour être à
+    1000 u environ 1 s avant le tir (départ 3 à 8 s avant).
+  - Arrivés à bonne distance, ils glissent en travers au lieu de continuer à s'éloigner.
+  - Après la salve, dès qu'ils n'ont plus rien à esquiver, ils reviennent, sans boost.
+  - Ils ne se lancent plus vers un autre ennemi si le trajet passe près d'un 180 mm qui va bientôt tirer.
+  - Dans le log : lignes HEAVYLEAVE, et HEAVYSLIDE dans les lignes COURSE.
+
+1.38.87 (01/01) - Icônes rangées dans le dossier Media du jeu
+  - Les images des boutons sont maintenant dans Media\Elite_Pilots : artillery.png et standard.png (avant :
+    Modloader\config).
+  - Un ancien fichier de réglages continue de marcher : l'ancien emplacement est lu comme le nouveau.
+
+1.38.88 (01/01) - Nouveau comportement : Bagarreur
+  - Troisième choix du bouton au-dessus de la carte du vaisseau (deux épées croisées).
+  - Il se colle à l'ennemi le plus proche dont le plus gros canon est d'un calibre inférieur ou égal au sien. Seuls
+    les canons encore en état comptent ; les lance-roquettes 220 comptent comme un gros calibre.
+  - Il tient environ 250 u (un peu plus entre gros vaisseaux), même pendant qu'il recharge, jusqu'à l'élimination,
+    et tourne autour de sa cible vers le côté le moins blindé.
+  - Jamais vers une cible à moins de 600 u d'un ennemi au calibre plus gros, ni en passant près de lui. Face à ces
+    ennemis, il se comporte comme un Standard.
+  - À moins de 600 u de sa cible, il n'esquive plus les 37 et 57 mm. Il esquive toujours les missiles et les obus de
+    100 mm et plus. Les petits obus déjà en vol d'un ennemi qui a aussi un gros canon restent esquivés.
+  - Boost seulement pour esquiver. Il ne recule plus sous la seule pression, mais toujours s'il est trop abîmé, et
+    il lâche sa cible si son réservoir brûle.
+  - Réglages sprite_brawler et sprite_brawler_file. Dans le log : lignes BRAWL, tags BRAWL et BRAWLIN.
+
+1.38.89 (01/01) - Bagarreur : ELIMINATION
+  - Bagarreur : quand sa cible est à moins de 600 u, que ses canons sont prêts et qu'il a le temps d'arriver avant
+    le prochain tir, il contourne la cible vers un côté peu blindé, s'y colle à environ 150 u (plus pour les gros
+    vaisseaux) et vide ses chargeurs. Il s'écarte ensuite à sa distance normale. Aucun boost, sauf pour esquiver.
+  - Points faibles mieux lus pour tous les alliés : vraie largeur des pièces et nombre de plaques l'une derrière
+    l'autre, sans les pieds ni les antennes (dessous du Gladiator, dessus du Nimrod).
+  - Roquettes : petits coups de boost de 0,3 s pendant la glissade si elle gagne trop peu de vitesse, moteurs sous
+    200°. Le côté est gardé entre deux roquettes de la même salve.
+  - Les boosts refusés pendant une glissade ne retardent plus le boost suivant.
+
+1.38.90 (01/01) - Bagarreur bien plus agressif, lanceurs de roquettes vides
+  - Log de 15 h 31 : 25 départs d'ELIMINATION, aucune arrivée. Le bagarreur se colle maintenant au point faible dès
+    600 u, même chargeurs vides, et y reste jusqu'à la mort de la cible. Une esquive ne fait que l'interrompre.
+  - Il ne s'écarte que pour un missile à moins de 3,5 s, une roquette ou un obus de 100 mm et plus.
+  - Il finit sa cible même si elle brûle. Un ennemi plus gros ne lui fait lâcher sa cible qu'à moins de 400 u.
+  - Sans blindage faible accessible, il frappe du côté où il est. Canons chargés et aucun tir en 4 s : autre côté.
+  - Il avance à environ 130 u/s au lieu de 80, sans boost.
+  - Lanceur de roquettes vide (log de 20 h 19) : les vaisseaux lents y vont aussi, à environ 130 u/s au lieu de 90,
+    et jusqu'à 250 u au lieu de 300 à 450. Ils repartent toujours 7 s avant la salve suivante.
+
+1.38.91 (01/01) - Esquives agressives du Bagarreur
+  - Logs : ce sont ses esquives d'obus qui l'éloignaient de sa cible (jusqu'à 1205 u), pas celles de missiles.
+  - Obus : quand les deux côtés se valent, il prend celui qui mène à son point d'attaque. Une glissade ou un
+    virage déjà lancé décide toujours avant.
+  - Au-delà de 300 u, l'esquive se courbe vers la cible (30° au plus, dès 400 u) et reste surtout en travers du tir.
+    Il ne recule plus dans l'axe des canons.
+  - Dès que les obus sont passés, il retourne vers sa cible, sans finir sa glissade.
+  - Missiles : même esquive, du côté de la cible seulement si ce côté est libre. Roquettes : rien ne change.
+
+1.38.92 (01/01) - Missiles : 37 mm ou proximity seulement
+  - Un allié ne tire plus sur un missile qu'au 37 mm, ou avec des canons de 100 à 230 mm chargés en proximity.
+  - Sans 37 mm ni proximity, ses canons restent sur sa cible. Avec des 37 mm et d'autres canons, les autres se
+    taisent tant que la visée est sur le missile, puis reprennent leur salve une fois revenus sur la cible.
+  - Un allié équipé en proximity s'en sert contre le missile même si sa cible est lourde, puis revient aux obus
+    prévus pour elle.
+  - Dépend du réglage guns_own_missiles (déjà actif). Lignes MGUN.
+
+1.38.93 (01/01) - Quatre corrections du log de 20 h 39
+  - Un ennemi en feu à moins de 600 u reste une cible si les autres sont au moins deux fois plus loin (sauf pour
+    les vaisseaux à 180 mm, qui gardent leur propre choix).
+  - Une rafale qui part nettement ailleurs (plus de 120 u à côté) ne fait plus esquiver.
+  - TIGHT : quand un missile est sur le point de passer à côté, l'allié vire à l'opposé de sa course pendant 1 s,
+    sans boost, pour que le missile le perde.
+  - Repli : sans missile, sans ennemi qui le vise ni obus depuis 1 s, un allié intact revient au combat aussitôt
+    (avant : 8 s au moins). La glissade ne continue plus pour des roquettes tirées sur quelqu'un d'autre.
+  - Lanceur de roquettes à moins de 600 u : 5 s entre deux salves suffisent pour l'attaquer, sortie 3 s avant.
+  - Après le tir de son propre missile, l'allié garde le même côté (le cap s'inversait à chaque instant).
+
+1.38.94 (01/01) - Un ennemi en feu avant les navires à 37 mm
+  - S'il ne reste que des ennemis en feu et des navires qui n'ont que du 37 mm, l'allié continue sur l'ennemi en
+    feu. Aussi pour les vaisseaux à 180 mm, les bagarreurs et les bombardiers (une bombe demande une cible posée).
+  - TIGHT : plus de virage serré s'il freine l'allié, ni si un autre missile arrive dans les 3,5 s.
+
+1.38.95 (01/01) - Missile tiré de près
+  - Contre un missile vu à moins de 1,5 s, l'allié part à 45° en s'éloignant au lieu de passer droit en travers,
+    en gardant le côté de sa glissade (sauf bord, ennemi, canon proche ou autre missile de ce côté).
+  - Ses flares sortent dès que ce missile est derrière lui, même s'il le croise vite (avant : aucune dans ce cas).
+  - Ligne de log : « CLOSELAUNCH ».
+
+1.38.96 (01/01) - Les alliés légers attirent les roquettes
+  - Léger = rapport poussée/poids de l'atelier d'au moins 4 (Stereo : 4,8 ; Stereo Mk2 et Mk3 : 3,6 et 3,4).
+  - Un allié léger se place pour être le plus proche d'un lanceur de roquettes, avec 400 u d'avance sur les autres,
+    jamais à moins de 650 u. Un seul allié par lanceur, sans boost. Il glisse quand les roquettes partent et attaque
+    pendant la recharge comme avant. Pas en feu, en repli, ni près d'un ennemi plus dangereux (700 u)
+    ou d'un 180 mm à obus de proximité.
+  - Un allié léger n'est plus pris pour un vaisseau lent quand il a peu bougé au début du combat.
+  - Réglage ally_decoy (le même que pour les blindés). Ligne DECOY : « light ally, rocket launcher ».
+
+1.38.97 (01/01) - Dégager ses gros canons
+  - Le jeu interdit de tirer à travers sa propre coque. Un Sebastopol pile au-dessus de sa cible est resté 20 s
+    sans tirer, chargeurs pleins.
+  - Quand aucun de ses plus gros canons n'a la voie libre et qu'un est chargé, l'allié glisse de côté, par le plus
+    court, jusqu'à en dégager un. Sans boost ; les esquives passent avant. Pas pour les bagarreurs, ni en feu ou en repli.
+  - Réglage ally_clear_guns (true). Lignes de log et tag : CLEARGUN.

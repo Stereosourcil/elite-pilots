@@ -20,6 +20,7 @@ mod fss;
 mod anticipate;
 mod sprint;
 mod fastthrust;
+mod avoidance;
 mod flares;
 mod refill;
 mod overlay;
@@ -35,14 +36,17 @@ mod stock_reload;
 mod foes;
 mod biggun;
 mod bombers;
+mod light;
 mod slow;
 mod volley;
+mod glide;
 mod specialammo;
 mod missilegun;
 mod sprinthold;
 mod autopilot;
 mod speed;
 mod damage;
+mod combatfuel;
 mod durability;
 mod mirror;
 mod target;
@@ -118,7 +122,10 @@ unsafe fn apply_profile(creature: usize) {
         return;
     }
     let stock = fload(&STANDOFF);
-    let (care, retreat, _) = caution(creature, health(creature));
+    let hp = health(creature);
+    let (care, retreat, _) = caution(creature, hp);
+    // v1.38.75: a slow ally drawing 180 mm fire
+    let retreat = retreat && !steer::decoy::stays(creature, retreat, hp);
     // Never closer than stock (keeps the native special cases that double the distance).
     if let Some(wanted) = (profile.standoff)(reach, stock, care, retreat) {
         if wanted.is_finite() && stock.is_finite() && wanted > stock {
@@ -413,15 +420,17 @@ unsafe extern "C" fn init() -> bool {
     MISSILE_DIP.store(config.missile_dip, Ordering::Relaxed);
     MISSILE_FLEE.store(config.missile_flee, Ordering::Relaxed);
     slow::configure(config.slow_ally_distance);
+    steer::heavy::configure(config.heavy_loaded_distance);
+    log::info!("hf_elite_pilots: HEAVYLOADED light allies keep {:.0} u from loaded 180 mm guns (0 = off)", config.heavy_loaded_distance);
     log::info!("hf_elite_pilots: SLOW allies too slow to dodge keep {:.0} u from the enemies (0 = off)", slow::distance());
     MISSILE_CROSS.store(config.missile_cross, Ordering::Relaxed);
     log::info!("hf_elite_pilots: CROSS full power across when the ship's path meets the missile's: {}", config.missile_cross);
     log::info!("hf_elite_pilots: FLEE away from the missiles when there is no good way across: {}", config.missile_flee);
     log::info!("hf_elite_pilots: DIP light dive before a missile, then up: {}", config.missile_dip);
-    target::configure(config.target_nearest, config.ally_ignore_light);
+    target::configure(config.target_nearest, config.ally_ignore_light, config.ally_ignore_burning);
     OVER_TOP_ARMOR_MAX.store(config.over_top_armor_max.to_bits(), Ordering::Relaxed);
     foes::configure(config.heavy_calibre_key);
-    biggun::configure(config.big_guns_big_targets);
+    biggun::configure(config.big_guns_big_targets, config.big_guns_ak100_min);
     if config.big_guns_big_targets {
         log::info!(
             "hf_elite_pilots: allies with calibre key {} guns (180 mm) target the biggest enemy, the nearest one when an enemy is close",
@@ -447,7 +456,7 @@ unsafe extern "C" fn init() -> bool {
     }
     sprinthold::configure(config.sprint_own_missiles);
     log::info!(
-        "hf_elite_pilots: OVER above enemies whose top is under {:.0} % armour; enemies with gun calibre key {} (180 mm) kept at {HEAVY_DISTANCE:.0} u, no UNDER / OVER near them",
+        "hf_elite_pilots: OVER above enemies whose top is under {:.0} % armour; enemies with gun calibre key {} (180 mm) and proximity shells kept at {HEAVY_DISTANCE:.0} u, no UNDER / OVER near them",
         config.over_top_armor_max * 100.0,
         config.heavy_calibre_key
     );
@@ -477,9 +486,16 @@ unsafe extern "C" fn init() -> bool {
     leave::configure_ammo_boxes(config.leave_without_ammo_boxes);
     fss::configure(config.fire_suppression);
     anticipate::configure(config.anticipate_shots);
-    anticipate::configure_dodge(config.shot_reverse_lead, config.shot_same_line_keep, config.shot_recross, config.shot_pre_slide, config.shot_locked_reverse);
+    anticipate::configure_lead(config.shot_reverse_lead);
     sprint::configure(config.sprint);
     fastthrust::configure(config.fast_thrust);
+    avoidance::configure(config.dodge_ignore_neighbours);
+    anticipate::configure_calibre(config.shot_by_calibre);
+    steer::press::configure(config.ally_salvo_approach);
+    steer::decoy::configure(config.ally_decoy);
+    steer::rearm::configure(config.ally_rocket_reload_attack);
+    steer::weakside::configure(config.ally_weak_side);
+    steer::clearguns::configure(config.ally_clear_guns);
     MISSILE_FLIGHT_RULES.store(config.missile_wide_turns, Ordering::Relaxed);
     flares::configure(config.ally_flares);
     FLARE_VOLLEY.store(config.flare_volley.min(FLARE_VOLLEY_MAX), Ordering::Relaxed);
@@ -492,7 +508,11 @@ unsafe extern "C" fn init() -> bool {
     boost::configure(config.dodge_boost, config.dodge_boost_seconds, config.dodge_boost_cooldown, config.dodge_boost_min_twr);
     // one (sprite, picture file) per profile, in profile id order (crate::ALL)
     precombat::configure(
-        &[(&config.sprite_standard, &config.sprite_standard_file), (&config.sprite_artillery, &config.sprite_artillery_file)],
+        &[
+            (&config.sprite_standard, &config.sprite_standard_file),
+            (&config.sprite_artillery, &config.sprite_artillery_file),
+            (&config.sprite_brawler, &config.sprite_brawler_file),
+        ],
         config.button_offset_x,
         config.button_offset_y,
     );
@@ -555,6 +575,14 @@ unsafe extern "C" fn init() -> bool {
         Ok(()) => log::info!("hf_elite_pilots: fast thrust off (the game's engine smoothing is kept; fast_thrust in elite_pilots.json)"),
         Err(error) => log::warn!("hf_elite_pilots: fast thrust not installed: {error}"),
     }
+    // v1.38.64, separate and optional: a clash at this site only leaves the game's avoidance as it is.
+    match avoidance::install() {
+        Ok(()) => log::info!(
+            "hf_elite_pilots: neighbours ignored during a missile dodge, except before a collision (AVOID lines): {}",
+            config.dodge_ignore_neighbours
+        ),
+        Err(error) => log::warn!("hf_elite_pilots: neighbours ignored during a missile dodge: not installed: {error}"),
+    }
     // v1.22.0: allies target the nearest enemy (the game's SetLink, bytes checked)
     match target::check() {
         Ok(()) if config.target_nearest => log::info!("hf_elite_pilots: allies target the nearest enemy (TARGET lines)"),
@@ -582,11 +610,27 @@ unsafe extern "C" fn init() -> bool {
         Err(error) => log::warn!("hf_elite_pilots: stock AI reload not installed: {error}"),
     }
     // v1.21.0: allies take less damage, as the player's ship does. Separate and optional.
-    damage::configure(config.ally_damage_taken);
+    // v1.38.52: and every ship, in a battle, takes all_damage_taken times the damage.
+    damage::configure(config.ally_damage_taken, config.all_damage_taken);
+    // v1.38.53: a missile's explosion is told apart, first (damage.rs and durability.rs read it).
+    match damage::install_missile_blast() {
+        Ok(()) => log::info!(
+            "hf_elite_pilots: MISSILEDMG missile explosions keep their damage: not reduced by all_damage_taken{}",
+            if config.missile_full_damage && config.ai_player_durability { ", nor by the ships' x 0.60 (missile_full_damage)" } else { "" }
+        ),
+        Err(error) => log::warn!("hf_elite_pilots: missile explosions not told apart, reduced like the rest: {error}"),
+    }
     match damage::install() {
-        Ok(true) => log::info!("hf_elite_pilots: ALLYDMG allies take x {:.2} damage (ally_damage_taken), deal x {:.2} (ally_damage_dealt, gun reload)", damage::factor(), stock_reload::ally_rate()),
-        Ok(false) => log::info!("hf_elite_pilots: ALLYDMG off (ally_damage_taken 1)"),
-        Err(error) => log::warn!("hf_elite_pilots: ally damage factor not installed: {error}"),
+        Ok(true) => log::info!("hf_elite_pilots: ALLDMG every ship takes x {:.2} damage in a battle, missile hits excepted (all_damage_taken); ALLYDMG allies take x {:.2} more (ally_damage_taken), deal x {:.2} (ally_damage_dealt, gun reload)", damage::all_factor(), damage::factor(), stock_reload::ally_rate()),
+        Ok(false) => log::info!("hf_elite_pilots: ALLDMG and ALLYDMG off (all_damage_taken 1, ally_damage_taken 1)"),
+        Err(error) => log::warn!("hf_elite_pilots: damage factors not installed: {error}"),
+    }
+    // v1.38.52: less fuel burned in a battle, as it lasts longer. Separate and optional.
+    combatfuel::configure(config.combat_fuel_use);
+    match combatfuel::install() {
+        Ok(true) => log::info!("hf_elite_pilots: COMBATFUEL every ship burns x {:.2} fuel in a battle (combat_fuel_use)", combatfuel::factor()),
+        Ok(false) => log::info!("hf_elite_pilots: COMBATFUEL off (combat_fuel_use 1)"),
+        Err(error) => log::warn!("hf_elite_pilots: combat fuel factor not installed: {error}"),
     }
     // v1.38.27: less time between two allies coming in. Separate and optional.
     allygap::install(config.ally_gap_seconds);
@@ -598,7 +642,7 @@ unsafe extern "C" fn init() -> bool {
         Err(error) => log::warn!("hf_elite_pilots: engine sound fix not installed: {error}"),
     }
     // v1.38.24: every ship gets the player's durability. Separate and optional.
-    durability::configure(config.ai_player_durability);
+    durability::configure(config.ai_player_durability, config.missile_full_damage);
     match durability::install() {
         Ok(true) => log::info!("hf_elite_pilots: DURABILITY every AI ship, allied or enemy, takes damage and blast heat like the player's (ai_player_durability)"),
         Ok(false) => log::info!("hf_elite_pilots: DURABILITY off, only the player's ship is spared (ai_player_durability false)"),

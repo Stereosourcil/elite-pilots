@@ -4,14 +4,22 @@
 #![allow(unused_mut, unused_variables, unused_assignments)]
 
 mod placement;
+pub(crate) mod heavy;
 mod missile_dodge;
 mod shell_dodge;
 mod edges;
 mod motion;
 mod logs;
+pub(crate) mod press;
+pub(crate) mod decoy;
+pub(crate) mod rearm;
+pub(crate) mod clearguns;
+pub(crate) mod weakside;
+pub(crate) mod brawl;
 
 use crate::*;
 pub(crate) use placement::*;
+use heavy::*;
 pub(crate) use missile_dodge::*;
 pub(crate) use shell_dodge::*;
 pub(crate) use edges::*;
@@ -160,6 +168,8 @@ pub(crate) struct Pressure {
     pub(crate) mark_health: f32,
     /// No fall-back from pressure alone before this (game clock), unless parts are lost (v0.44).
     pub(crate) calm_until: f64,
+    /// v1.38.93: last time a missile followed it, an enemy aimed at it or shells came (game clock).
+    pub(crate) threatened: f64,
     /// Wall-clock time of the last update. The game clock stops between battles, so a ship that fights again
     /// would otherwise carry its old pressure (and fall-back) into the next battle.
     pub(crate) seen: std::time::Instant,
@@ -179,12 +189,20 @@ pub(crate) fn pressure_of(creature: usize) -> Option<Pressure> {
 
 /// Feeds this tick's threats into the smoothed pressure: enemies aiming at the ship, 2 x missiles locked on it, and
 /// damage taken (`artillery_damage_pressure` x 1 for every 2 % of its parts lost per second).
+/// v1.38.93 (Stereosourcil's correction, 01/01 20:39 log, battle 4 +54.1 s: "il était en sécurité il n'aurait pas du
+/// fallback"): nothing after the ship for this long (s), an unhurt one goes back to the fight at once.
+const SAFE_SECONDS: f64 = 1.0;
+
+fn safe_again(quiet: f64) -> bool {
+    quiet >= SAFE_SECONDS
+}
+
 pub(crate) fn update_pressure(creature: usize, now: f64, aimed: u32, missiles: u32, tracking: u32, shells: u32, health: f32) -> Pressure {
     let memory = fload(&PRESSURE_MEMORY).max(0.1) as f64;
     let threshold = fload(&RETREAT_PRESSURE);
     let min_retreat = fload(&RETREAT_MIN_SECONDS) as f64;
     let Ok(mut guard) = PRESSURE.try_lock() else {
-        return Pressure { time: now, value: 0.0, retreat: false, retreat_since: now, last_health: health, mark_health: health, calm_until: 0.0, seen: std::time::Instant::now() };
+        return Pressure { time: now, value: 0.0, retreat: false, retreat_since: now, last_health: health, mark_health: health, calm_until: 0.0, threatened: now, seen: std::time::Instant::now() };
     };
     let map = guard.get_or_insert_with(HashMap::new);
     if map.len() > 256 {
@@ -207,14 +225,18 @@ pub(crate) fn update_pressure(creature: usize, now: f64, aimed: u32, missiles: u
                 last_health: health,
                 mark_health: p.mark_health,
                 calm_until: p.calm_until,
+                threatened: p.threatened,
                 seen: std::time::Instant::now(),
             }
         }
         // first sight, or a new battle restarted the clock: start fresh
-        _ => Pressure { time: now, value: 0.0, retreat: false, retreat_since: now, last_health: health, mark_health: health, calm_until: 0.0, seen: std::time::Instant::now() },
+        _ => Pressure { time: now, value: 0.0, retreat: false, retreat_since: now, last_health: health, mark_health: health, calm_until: 0.0, threatened: now, seen: std::time::Instant::now() },
     };
     if !pressure.value.is_finite() {
         pressure.value = 0.0;
+    }
+    if aimed > 0 || missiles > 0 || tracking > 0 || shells > 0 {
+        pressure.threatened = now;
     }
     // falls back at the threshold; comes back once the pressure has halved AND the minimum time has passed
     if threshold > 0.0 {
@@ -224,8 +246,8 @@ pub(crate) fn update_pressure(creature: usize, now: f64, aimed: u32, missiles: u
         if pressure.retreat
             && !hurt
             && tracking == 0
-            && pressure.value < threshold * UNHURT_MAX_PRESSURE
-            && now - pressure.retreat_since >= UNHURT_RETREAT_SECONDS
+            && (safe_again(now - pressure.threatened)
+                || (pressure.value < threshold * UNHURT_MAX_PRESSURE && now - pressure.retreat_since >= UNHURT_RETREAT_SECONDS))
         {
             // fell back on pressure alone and lost nothing meanwhile: back to the fight (v0.44)
             pressure.retreat = false;
@@ -247,6 +269,9 @@ pub(crate) fn update_pressure(creature: usize, now: f64, aimed: u32, missiles: u
     pressure
 }
 
+/// The care of a ship falling back is multiplied by this.
+pub(crate) const RETREAT_CARE: f32 = 1.5;
+
 /// How careful an Artillerie ship is (1 = not at all) and whether it is falling back: from the recent pressure
 /// and, to a lesser extent, from the parts it has lost.
 pub(crate) fn caution(creature: usize, health: f32) -> (f32, bool, f32) {
@@ -254,10 +279,10 @@ pub(crate) fn caution(creature: usize, health: f32) -> (f32, bool, f32) {
     let from_damage = 1.0 + fload(&CAUTION_GAIN) * (1.0 - health);
     // saturating: a pressure of 2 gives half the gain, 6 gives three quarters
     let from_pressure = 1.0 + fload(&PRESSURE_GAIN) * pressure.0 / (pressure.0 + 2.0);
-    let may_retreat = (sheet(profile_of(creature)).may_retreat)();
-    let retreat = may_retreat && (pressure.1 || health < fload(&RETREAT_HEALTH));
+    let profile = sheet(profile_of(creature));
+    let retreat = (profile.may_retreat)() && ((pressure.1 && !profile.brawls) || health < fload(&RETREAT_HEALTH));
     let c = from_damage * from_pressure;
-    (if retreat { c * 1.5 } else { c }, retreat, pressure.0)
+    (if retreat { c * RETREAT_CARE } else { c }, retreat, pressure.0)
 }
 
 /// v1.3: (ship, missile body, clock) of the MSIDE lines written, to write one per missile
@@ -306,74 +331,6 @@ pub(crate) const MISSILE_BOOST_SECONDS: f32 = 1.2; // v0.80: was 2.5 (the boost 
 /// v0.88, from the player (boost 26 % of the time when aimed by three or more, the allies never): aimed by this many,
 /// already moving at CROWD_BOOST_SPEED or more and with the course within CROWD_BOOST_COS of the motion, boost along.
 pub(crate) const CROWD_BOOST_AIMED: u32 = 3;
-/// v1.28.0 (shot_recross, Stereosourcil 16/12: during the burst "si je sens que sa visée me rattrape et que je ne peux pas
-/// me permettre d'accélérer, j'inverse à nouveau"): a shell's miss is noted when its closest approach is less than
-/// RECROSS_PASS_SECONDS ahead and within RECROSS_TRACK_MISS; the aim "catches up" when the last RECROSS_COUNT misses of
-/// one firing ship within RECROSS_WINDOW s shrink each time and the last is under RECROSS_MISS. Speeding up is
-/// possible with the sprint on, engines free and under RECROSS_FAST u/s.
-pub(crate) const RECROSS_PASS_SECONDS: f32 = 0.06;
-pub(crate) const RECROSS_TRACK_MISS: f32 = 400.0;
-pub(crate) const RECROSS_COUNT: usize = 3;
-pub(crate) const RECROSS_WINDOW: f64 = 1.5;
-pub(crate) const RECROSS_MISS: f32 = 80.0;
-pub(crate) const RECROSS_FAST: f32 = 220.0;
-pub(crate) static RECROSS_MISSES: Mutex<Option<HashMap<(usize, usize), Vec<(f64, f32)>>>> = Mutex::new(None);
-pub(crate) static RECROSS_LOGS: Mutex<Option<HashMap<usize, f64>>> = Mutex::new(None);
-
-/// v1.28.0: one shell of `owner` passing `ship` at `miss` (one per 0.1 s per pair: the shells of a burst come about
-/// 0.25 s apart, a shell stays inside RECROSS_PASS_SECONDS for one scan).
-pub(crate) fn recross_pass(ship: usize, owner: usize, now: f64, miss: f32) {
-    if let Ok(mut g) = RECROSS_MISSES.try_lock() {
-        let m = g.get_or_insert_with(HashMap::new);
-        if m.len() > 256 && !m.contains_key(&(ship, owner)) {
-            m.retain(|_, v| v.last().is_some_and(|e| (now - e.0).abs() < 5.0));
-        }
-        let v = m.entry((ship, owner)).or_default();
-        if v.last().is_some_and(|e| now < e.0) {
-            v.clear(); // a new battle
-        }
-        if v.last().map_or(true, |e| now - e.0 >= 0.1) {
-            v.push((now, miss));
-        }
-        while v.first().is_some_and(|e| now - e.0 > RECROSS_WINDOW) {
-            v.remove(0);
-        }
-    }
-}
-
-/// v1.28.0: the last RECROSS_COUNT misses of `owner`'s shells at `ship` when they close in (oldest first).
-pub(crate) fn recross_closing(ship: usize, owner: usize, now: f64) -> Option<(f32, f32, f32)> {
-    let g = RECROSS_MISSES.try_lock().ok()?;
-    let v = g.as_ref()?.get(&(ship, owner))?;
-    let r: Vec<f32> = v.iter().filter(|e| now - e.0 <= RECROSS_WINDOW && now >= e.0).map(|e| e.1).collect();
-    if r.len() < RECROSS_COUNT {
-        return None;
-    }
-    let t = &r[r.len() - RECROSS_COUNT..];
-    (t.windows(2).all(|w| w[1] < w[0]) && t[RECROSS_COUNT - 1] < RECROSS_MISS).then(|| (t[0], t[1], t[2]))
-}
-
-/// v1.28.0: RECROSS line (debug_log), at most once per 0.5 s per ship except "reversed".
-pub(crate) fn recross_log(ship: usize, now: f64, gun: usize, misses: (f32, f32, f32), what: &str, speed: f32) {
-    if !DEBUG_LOG.load(Ordering::Relaxed) {
-        return;
-    }
-    if let Ok(mut g) = RECROSS_LOGS.try_lock() {
-        let m = g.get_or_insert_with(HashMap::new);
-        if m.len() > 64 && !m.contains_key(&ship) {
-            m.clear();
-        }
-        let last = m.get(&ship).copied().unwrap_or(f64::NEG_INFINITY);
-        if what != "reversed" && now >= last && now - last < 0.5 {
-            return;
-        }
-        m.insert(ship, now);
-    }
-    log::info!(
-        "hf_elite_pilots: RECROSS {ship:#x} t {now:.2} | gun {gun:#x} | misses {:.0} {:.0} {:.0} | {what} | speed {speed:.0}",
-        misses.0, misses.1, misses.2
-    );
-}
 pub(crate) const TURN_MISSILE_COS: f32 = 0.5; // v0.90b: 60 degrees (was 90: compounded every second, it turned an ally at 200 u/s round)
 /// v0.90 (from the player: 15.8 %/min of damage within 400 units of the nearest enemy, ~6 %/min at 400-1100):
 /// closer than this to the nearest enemy, a push off it, up to CLOSE_WEIGHT at contact.
@@ -384,7 +341,7 @@ pub(crate) const CLOSE_DISTANCE: f32 = 450.0;
 pub(crate) const CLOSE_WEIGHT: f32 = 6.0;
 pub(crate) const CROWD_BOOST_SPEED: f32 = 60.0;
 pub(crate) const CROWD_BOOST_COS: f32 = 0.7;
-pub(crate) const ORBIT_BOOST_MISSILE_GAP: f32 = 3.0;
+pub(crate) const CROWD_BOOST_MISSILE_GAP: f32 = 3.0;
 /// v1.11.0 (Stereosourcil, log of 09/12 22:27): never under the enemies; on its own side and up. A course counts as "under
 /// the enemies" when the ship is more than UNDER_FOES_DY below their centre and the course runs toward their x
 /// (horizontal part at least UNDER_FOES_X) without climbing (vertical part above UNDER_FOES_CLIMB, y down). The way
@@ -513,6 +470,8 @@ pub(super) struct Steer {
     pub(super) shots: Vec<anticipate::Shot>,
     pub(super) pre_shots: Vec<anticipate::Shot>,
     pub(super) close_guns: Vec<(f32, f32, f32)>,
+    /// v1.38.82: seconds to the next round of the enemies aiming at the ship
+    pub(super) fire_in: f32,
     pub(super) line_fire: u32,
     pub(super) pf_vx: f32,
     pub(super) pf_vy: f32,
@@ -554,6 +513,12 @@ pub(super) struct Steer {
     pub(super) strays: u32,
     /// v1.38.47: an unlocked missile is about to pass under the ship (its own side is above the path).
     pub(super) stray_under: bool,
+    /// v1.38.51: the soonest missile is not locked on the ship and its side is decided
+    pub(super) first_stray: bool,
+    /// v1.38.59: missiles not locked on the ship (body, seconds to their pass, distance then, the ship's side)
+    pub(super) stray_sides: Vec<(usize, f32, f32, f32, f32)>,
+    /// rule_stray_first: one of them holds the course
+    pub(super) stray_first: bool,
     pub(super) loose: u32,
     pub(super) chase: Option<(f32, f32, f32)>,
     pub(super) msoon: Option<(usize, f32, f32, f32, f32, f32)>,
@@ -574,7 +539,6 @@ pub(super) struct Steer {
     pub(super) swerve_deg: f32,
     pub(super) shells_in: u32,
     pub(super) with_flight: u32,
-    pub(super) orbiting: bool,
     pub(super) shell_threat: f32,
     pub(super) brake_hold: bool,
     // rule_fall_back
@@ -674,6 +638,46 @@ pub(super) struct Steer {
     pub(super) over_active: bool,
     pub(super) now_f: f64,
     pub(super) heavy_pos: Vec<(f32, f32)>,
+    /// rule_decoy_watch (decoy.rs): the enemy whose fire it draws, where, still closing in; rule_decoy: on its way in
+    pub(super) decoy: Option<(usize, f32, f32, bool)>,
+    pub(super) decoy_in: bool,
+    /// ... that enemy is a rocket launcher (v1.38.96)
+    pub(super) decoy_rockets: bool,
+    /// how close it goes; rule_brave: its fall-back on pressure is off
+    pub(super) decoy_stop: f32,
+    /// rule_rearm (rearm.rs): going at a rocket launcher that reloads, u to go
+    pub(super) rearm: bool,
+    pub(super) rearm_left: f32,
+    /// rule_clear_guns (clearguns.rs): sliding aside, its own hull in the way of its biggest guns, u to go (0 = not)
+    pub(super) clear_guns: f32,
+    /// PRESS goes to its target's least armoured side (weakside.rs)
+    pub(super) weakside: bool,
+    /// still to go before that place, a slow ally only
+    pub(super) decoy_left: f32,
+    pub(super) brave: bool,
+    /// rule_brawl_watch (brawl.rs): the target and its place, the distance held, in contact, the enemies whose 37 / 57 mm
+    /// are not dodged; rule_brawl: it steers
+    pub(super) brawl: Option<(usize, f32, f32)>,
+    pub(super) brawl_stop: f32,
+    pub(super) brawl_contact: bool,
+    pub(super) brawl_small: Vec<usize>,
+    pub(super) brawl_in: bool,
+    /// v1.38.89, ELIMINATION: on its target's weak side, emptying its magazines; the course and speed that hold it there
+    pub(super) elimination: bool,
+    pub(super) brawl_hold: Option<(f32, f32, f32)>,
+    /// v1.38.90: the speed (u/s) of the way in or round the target, 0 = none
+    pub(super) brawl_speed: f32,
+    /// v1.38.91: its shell dodge turned toward the target
+    pub(super) brawl_lean: bool,
+    /// v1.38.93, TIGHT: turning against the way of a missile that passes
+    pub(super) tight: bool,
+    // rule_heavy_watch (heavy.rs): the 180 mm enemies, the way out from the nearest one, its guns loaded or nearly
+    pub(super) heavies: Vec<heavy::Heavy>,
+    pub(super) heavy_away: Option<(f32, f32)>,
+    pub(super) heavy_loaded: bool,
+    pub(super) heavy_light: bool,
+    /// rule_heavy_slide: across the line of a 180 mm enemy instead of further out
+    pub(super) heavy_slide: bool,
     pub(super) room_weight_2: f32,
     pub(super) px: f32,
     pub(super) py: f32,
@@ -751,8 +755,18 @@ pub(super) struct Steer {
     pub(super) volley: Option<(f32, f32)>,
     pub(super) volley_in: Option<volley::Incoming>,
     pub(super) volley_on: bool,
+    /// rule_aim_lines: a rocket launcher about to fire at the ship (seconds to its launch, its line)
+    pub(super) rocket_aim: Option<(f32, volley::Incoming)>,
+    /// rule_volley_start: a rocket is about to hit; rule_glide: gliding this tick
+    pub(super) rocket_urgent: bool,
+    pub(super) glide: bool,
+    /// rule_volley_start: between two rockets of a salvo
+    pub(super) rocket_wait: bool,
     // rule_strike
     pub(super) strike_on: bool,
+    // rule_press: closing in with full magazines; reloading, kept further out
+    pub(super) press: bool,
+    pub(super) refilling: bool,
     // rule_isolated
     pub(super) isolated_on: bool,
     // rule_shell_tap
@@ -760,6 +774,10 @@ pub(super) struct Steer {
     pub(super) beam_shell: Option<(f32, f32, f32, f32)>,
     // rule_mbeam
     pub(super) mbeam: bool,
+    /// v1.38.61: the way across the missiles all their rules keep (see `against`), None without a locked one near
+    pub(super) one_side: Option<(f32, f32)>,
+    /// v1.38.72: the beam goes on near an edge, too late to turn (arena::edge_way)
+    pub(super) edge_kept: bool,
     // rule_salvo
     pub(super) salvo: bool,
     pub(super) mjink: bool,
@@ -778,6 +796,8 @@ pub(super) struct Steer {
     pub(super) ownm: bool,
     // rule_ground_guard
     pub(super) ground: bool,
+    /// v1.38.62: thrust capped at full power, nothing being dodged (rule_easy_thrust)
+    pub(super) easy: bool,
     // rule_sprint
     pub(super) sprint_on: bool,
     pub(super) sprint_level: bool,
@@ -796,8 +816,12 @@ pub(crate) unsafe fn artillery_steer(creature: usize) {
     if !rule_critical_damage(ctx) {
         return;
     }
+    decoy::rule_brave(ctx);
+    brawl::rule_brawl_watch(ctx);
     rule_keep_away(ctx);
     rule_aim_lines(ctx);
+    decoy::rule_decoy_watch(ctx);
+    rule_heavy_watch(ctx);
     rule_between_two(ctx);
     rule_crossfire(ctx);
     rule_crowd(ctx);
@@ -842,22 +866,41 @@ pub(crate) unsafe fn artillery_steer(creature: usize) {
     rule_approach(ctx);
     rule_crowd_boost(ctx);
     rule_strike(ctx);
+    press::rule_press(ctx);
+    decoy::rule_decoy(ctx);
+    brawl::rule_brawl(ctx);
+    rearm::rule_rearm(ctx);
     rule_isolated(ctx);
+    rule_heavy_slide(ctx);
     rule_target(ctx);
+    clearguns::rule_clear_guns(ctx);
     rule_shell_tap(ctx);
     rule_volley_hold(ctx);
-    rule_mbeam(ctx);
-    rule_salvo(ctx);
-    rule_missile_jink(ctx);
-    rule_upturn(ctx);
-    rule_cross(ctx);
-    rule_missile_guard(ctx);
+    rule_stray_first(ctx);
+    // v1.38.70: an unlocked missile that arrives first keeps the course (rule_stray_first)
+    ctx.tight = false;
+    if !ctx.stray_first {
+        rule_mbeam(ctx);
+        rule_salvo(ctx);
+        rule_missile_jink(ctx);
+        rule_upturn(ctx);
+        rule_cross(ctx);
+        rule_tight_turn(ctx);
+        rule_missile_guard(ctx);
+    }
+    brawl::rule_brawl_lean(ctx);
     rule_close_gun_guard(ctx);
     rule_own_missile_guard(ctx);
     rule_stray_level(ctx);
     rule_ground_guard(ctx);
+    rule_glide(ctx);
     rule_sprint(ctx);
     rule_fast_thrust(ctx);
+    rule_easy_thrust(ctx);
+    decoy::rule_decoy_pace(ctx);
+    rearm::rule_rearm_pace(ctx);
+    clearguns::rule_clear_guns_pace(ctx);
+    rule_dodge_free(ctx);
     rule_missile_side_log(ctx);
     rule_meng_log(ctx);
     rule_course_log(ctx);
@@ -917,7 +960,9 @@ pub(super) unsafe fn rule_fire_suppression(ctx: &mut Steer) {
     // 36. Fire suppression (v0.99; v1.12.0: only a burning fuel tank within reach of a module, fss.rs); the
     // game's AI waited for 20 % of the parts burning.
     let missile_in = chase.map_or(soonest_missile, |c| c.0.min(soonest_missile));
-    let _ = fss::maybe_use(creature, read::<f64>(CLOCK), missile_in);
+    let now = read::<f64>(CLOCK);
+    // v1.38.57: only once nothing comes at the ship any more
+    let _ = fss::maybe_use(creature, now, || under_fire(ctx, now, missile_in));
     ctx.soonest_missile = soonest_missile;
     ctx.chase = chase;
 }

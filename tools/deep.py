@@ -83,7 +83,7 @@ def analyse(paths):
     out = []
     for p in paths:
         frames, T, kinds, drops, rows = shells.analyse(p)
-        starts = [shells.secs(l[11:19]) for l in open(p, encoding='utf-8', errors='replace') if 'ALLY battle t=' in l]
+        starts = [shells.secs(l[11:19]) for l in open(p, encoding='utf-8', errors='replace') if 'ALLY battle start' in l]
         course, anti, mend = side_lines(p, starts)
         enemies = collections.defaultdict(list)
         for k in T:

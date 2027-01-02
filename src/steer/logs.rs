@@ -148,7 +148,6 @@ pub(super) unsafe fn rule_course_log(ctx: &mut Steer) {
     let mut swerve_deg = ctx.swerve_deg;
     let mut shells_in = ctx.shells_in;
     let mut with_flight = ctx.with_flight;
-    let mut orbiting = ctx.orbiting;
     let mut open_at = ctx.open_at;
     let idle_far = ctx.idle_far;
     let mut open_diag = std::mem::take(&mut ctx.open_diag);
@@ -292,16 +291,34 @@ pub(super) unsafe fn rule_course_log(ctx: &mut Steer) {
                     (ctx.upturn, "UPTURN"),
                     (ctx.flee, "FLEE"),
                     (ctx.cross, "CROSS"),
+                    (ctx.tight, "TIGHT"),
                     (salvo, "SALVO"),
                     (shell_tap, "SHELLTAP"),
                     (ctx.volley_on, "VOLLEY"),
+                    (ctx.stray_first, "STRAYFIRST"),
+                    (ctx.easy, "EASY"),
+                    (ctx.glide, "GLIDE"),
                     (strike_on, "STRIKE"),
+                    (ctx.press, "PRESS"),
+                    (ctx.refilling, "REFILL"),
+                    (ctx.decoy_in, "DECOYIN"),
+                    (ctx.brave, "BRAVE"),
+                    (ctx.brawl.is_some(), "BRAWL"),
+                    (ctx.brawl_in, "BRAWLIN"),
+                    (ctx.brawl_lean, "BRAWLLEAN"),
+                    (ctx.elimination, "ELIMINATION"),
+                    (ctx.rearm, "REARM"),
+                    (ctx.clear_guns > 0.0, "CLEARGUN"),
+                    (ctx.weakside, "WEAKSIDE"),
+                    (ctx.decoy.is_some() && !ctx.decoy_in && ctx.brawl.is_none(), "DECOY"),
                     (isolated_on, "ISOLATED"),
                     (line_fire > 0, "LINEFIRE"),
                     (under_target.is_some() && !over_active, "UNDER"),
                     (over_active, "OVER"),
                     (heavy_close, "HEAVY"),
                     (ctx.heavy_hold, "HEAVYHOLD"),
+                    (ctx.heavy_loaded, "HEAVYLOADED"),
+                    (ctx.heavy_slide, "HEAVYSLIDE"),
                     (ctx.slow_hold > 0.0, "SLOW"),
                     (sprint_level, "LEVEL"),
                     (sprint_on, "SPRINT"),
@@ -325,7 +342,8 @@ pub(super) unsafe fn rule_course_log(ctx: &mut Steer) {
                     boost::temperature(creature).unwrap_or(f32::NAN),
                     boost::engine_locked(creature) as u8,
                     boost::calming(creature) as u8,
-                    boost::active(creature, now_c) as u8,
+                    // 2 = a short one, at the player's strength
+                    boost::active(creature, now_c) as u8 + boost::sharp(creature, now_c) as u8,
                     sprint::active(creature, now_c) as u8,
                     read::<i32>(creature + OFF_ORDER_ROLE)
                 ));
@@ -364,7 +382,6 @@ pub(super) unsafe fn rule_course_log(ctx: &mut Steer) {
                         + &(match evade::recently(creature, now_clock) { Some(kind) => format!(" HFAI-{kind}"), None => String::new() })
                         + (if unstuck { " UNSTUCK" } else { "" })
                         + (if moving { " MOVE" } else { "" })
-                        + (if orbiting { " ORBIT" } else { "" })
                         + (if last_break { if break_up { " BREAK-UP" } else if break_flat { " BREAK-H" } else { " BREAK" } } else { "" })
                         + (if break_with_motion { " BREAK>V" } else { "" })
                         + (if braking { " BRAKE" } else { "" })
@@ -512,7 +529,6 @@ pub(super) unsafe fn rule_course_log(ctx: &mut Steer) {
     ctx.swerve_deg = swerve_deg;
     ctx.shells_in = shells_in;
     ctx.with_flight = with_flight;
-    ctx.orbiting = orbiting;
     ctx.open_at = open_at;
     ctx.open_diag = open_diag;
     ctx.crossing = crossing;

@@ -31,6 +31,10 @@
 //! within 500 u either. The game turns each gun (0x140053870) so that its own line passes through the point at the
 //! target's distance on the ship's aim; the test here compared the gun with the ship's aim itself, which a gun mounted
 //! off that line never matches near the missile (30 u off at 300 u: 6 degrees, 2.9 allowed). Now from the gun's place.
+//! v1.38.92 (Stereosourcil, 01/01: "il faut pas que les alliés utilisent autre chose que le 37mm pour tirer sur les
+//! missiles, à moins d'avoir des proximity fuse"): a ship without 37 mm rounds nor proximity shells keeps its guns on
+//! its target. Else its other guns hold while the aim is on the missile, and until they are back on the target; the
+//! guns of 100 to 230 mm of a ship with proximity shells fire them at it, whatever specialammo.rs says of the target.
 //! The rate timer is only ever raised, so HOLDFIRE (a friend in the line of fire) still holds these guns.
 
 use std::collections::HashMap;
@@ -41,8 +45,6 @@ use super::*;
 
 const OFF_THREAT: usize = 0xb18;
 const OFF_SHIP_TARGET: usize = 0xb00;
-const OFF_GUN_LATCH: usize = 0x875;
-const OFF_GUN_ANGLE: usize = 0x138;
 /// Node_GetWorldPosition(node, out): the game's own, checked at start-up.
 const WORLD_POSITION: usize = 0x1_4004_8b60;
 const WORLD_POSITION_BYTES: [u8; 19] =
@@ -68,6 +70,11 @@ const FAR_RESERVE: f32 = 16.0;
 /// The same while that missile follows the player or another ally, and the rounds needed to start a burst at it.
 const HUNTED_RESERVE: f32 = 2.0;
 const HUNTED_START: f32 = 8.0;
+/// 37 mm rounds (all guns) a ship with bigger guns needs to turn to a missile; once turned, one is enough.
+const TAKE_ROUNDS: f32 = 8.0;
+/// After a missile, the other guns hold until they are this near their target's line (rad), at most BACK_SECONDS.
+const BACK_TOLERANCE: f32 = 0.1;
+const BACK_SECONDS: f64 = 1.0;
 const GUNS_REREAD: f64 = 1.0;
 const FORGET: f64 = 3.0;
 /// A friend is in the line of fire within its radius + half ours + FRIEND_MARGIN + FRIEND_SPREAD x its distance along
@@ -87,6 +94,11 @@ struct Entry {
     seen: f64,
     guns_at: f64,
     light: Vec<usize>,
+    /// The other guns, and whether they can fire proximity shells.
+    others: Vec<(usize, bool)>,
+    /// The aim is on a missile; last time it was.
+    at_missile: bool,
+    last_aimed: f64,
     /// Every gun of the ship is a 37 mm.
     only_light: bool,
     /// The missile the guns aim at, since when; 0 = none.
@@ -131,10 +143,35 @@ pub fn enabled() -> bool {
     GUARD.load(Ordering::Relaxed) || OWN_ONLY.load(Ordering::Relaxed)
 }
 
-/// The ship's working 37 mm guns, and whether it has no other gun.
-unsafe fn light_guns(ship: usize) -> (Vec<usize>, bool) {
-    let (mut light, mut only) = (Vec::new(), true);
-    for group in OFF_GUN_GROUPS {
+/// The guns the game gives proximity shells: 100 to 230 mm, first group.
+fn proximity_gun(key: i32, group: usize) -> bool {
+    group == 0 && (15..=30).contains(&key)
+}
+
+/// A ship may turn its guns to a missile: `light` rounds of 37 mm (`on` = turned already), or `prox` guns to fire
+/// proximity shells.
+fn may_turn(light: f32, on: bool, prox: bool) -> bool {
+    prox || light >= if on { 1.0 } else { TAKE_ROUNDS }
+}
+
+/// The aim of `ship` is on a missile (specialammo.rs).
+pub fn at_missile(ship: usize, now: f64) -> bool {
+    STATE.try_lock().is_ok_and(|g| g.as_ref().and_then(|m| m.get(&ship)).is_some_and(|e| e.at_missile && now >= e.seen && now - e.seen < 0.5))
+}
+
+/// Holds a gun without ending its salvo.
+unsafe fn pause(gun: usize) {
+    let p = (gun + OFF_GUN_RATE_TIMER) as *mut f32;
+    let t = p.read_unaligned();
+    if !(t.is_finite() && t >= HOLD) {
+        p.write_unaligned(HOLD);
+    }
+}
+
+/// The ship's working 37 mm guns, and the others (can they fire proximity shells?).
+unsafe fn light_guns(ship: usize) -> (Vec<usize>, Vec<(usize, bool)>) {
+    let (mut light, mut others) = (Vec::new(), Vec::new());
+    for (nr, group) in OFF_GUN_GROUPS.into_iter().enumerate() {
         let (begin, end) = (read::<usize>(ship + group), read::<usize>(ship + group + 8));
         if !plausible(begin) || end <= begin || (end - begin) % LINK_SIZE != 0 || (end - begin) / LINK_SIZE > MAX_GUNS {
             continue;
@@ -146,11 +183,11 @@ unsafe fn light_guns(ship: usize) -> (Vec<usize>, bool) {
             }
             match foes::calibre(gun) {
                 Some(foes::LIGHT_KEY) => light.push(gun),
-                _ => only = false,
+                key => others.push((gun, key.is_some_and(|k| proximity_gun(k, nr)))),
             }
         }
     }
-    (light, only)
+    (light, others)
 }
 
 /// The gun is still a live part of the ship (it may be shot off between two reads of the list).
@@ -301,6 +338,9 @@ pub unsafe fn tick(ship: usize, now: f64) {
         seen: now,
         guns_at: f64::NEG_INFINITY,
         light: Vec::new(),
+        others: Vec::new(),
+        at_missile: false,
+        last_aimed: f64::NEG_INFINITY,
         only_light: false,
         missile: 0,
         since: now,
@@ -317,10 +357,16 @@ pub unsafe fn tick(ship: usize, now: f64) {
     e.seen = now;
 
     if now - e.guns_at >= GUNS_REREAD {
-        (e.light, e.only_light) = light_guns(ship);
+        (e.light, e.others) = light_guns(ship);
+        e.only_light = e.others.is_empty();
         e.guns_at = now;
     }
     e.light.retain(|&gun| mounted(gun, ship));
+    e.others.retain(|g| mounted(g.0, ship));
+    // v1.38.92: 37 mm or proximity shells only
+    let strict = OWN_ONLY.load(Ordering::Relaxed);
+    let proximity = read::<u8>(ship + specialammo::OFF_HAS_PROXY) != 0;
+    let turn = !strict || e.only_light && !e.light.is_empty() || may_turn(rounds(&e.light), e.at_missile, proximity && e.others.iter().any(|g| g.1));
     let guard = GUARD.load(Ordering::Relaxed) && !e.light.is_empty();
     let reach = radius + f32::from_bits(DISTANCE.load(Ordering::Relaxed));
     let far_reach = reach.max(radius + f32::from_bits(FAR_DISTANCE.load(Ordering::Relaxed)));
@@ -330,7 +376,7 @@ pub unsafe fn tick(ship: usize, now: f64) {
     if guard {
         let [own, free] = nearest_missiles(ship, sx, sy, radius, now, e.only_light.then_some(far_reach));
         near = own.filter(|n| n.1 < HOLD_DISTANCE);
-        target = near.filter(|n| n.1 <= aim_reach).map_or(0, |n| n.0);
+        target = near.filter(|n| turn && n.1 <= aim_reach).map_or(0, |n| n.0);
         // the rounds are kept for its own missiles first
         if near.is_none() && free.is_some() {
             near = free;
@@ -340,11 +386,44 @@ pub unsafe fn tick(ship: usize, now: f64) {
     }
     // the game's choice: no missile that follows someone else, unless chosen above
     let threat = read::<usize>(ship + OFF_THREAT);
-    if OWN_ONLY.load(Ordering::Relaxed) && threat != target && missiles::is_missile(threat) && !missiles::follows(threat, ship) {
+    if OWN_ONLY.load(Ordering::Relaxed) && threat != target && missiles::is_missile(threat) && !(turn && missiles::follows(threat, ship)) {
         target::set_threat(ship, 0);
         if debug && e.ignored != threat {
             e.ignored = threat;
+            if missiles::follows(threat, ship) {
+                log::info!("hf_elite_pilots: MGUN {ship:#x} t {now:.2} | missile {threat:#x} follows it, no 37 mm round nor proximity shell: {} gun(s) stay on the target", e.others.len());
+            } else {
             log::info!("hf_elite_pilots: MGUN {ship:#x} t {now:.2} | missile {threat:#x} does not follow it: not a target");
+            }
+        }
+    }
+    if strict {
+        let aimed = if target != 0 { target } else { read::<usize>(ship + OFF_THREAT) };
+        let on = aimed != 0 && missiles::is_missile(aimed);
+        if debug && on && !e.at_missile && !e.others.is_empty() {
+            let prox = if proximity { e.others.iter().filter(|g| g.1).count() } else { 0 };
+            log::info!("hf_elite_pilots: MGUN {ship:#x} t {now:.2} | aim on missile {aimed:#x}: {prox} gun(s) with proximity shells fire, {} other(s) hold", e.others.len() - prox);
+        }
+        if on {
+            e.last_aimed = now;
+            if proximity {
+                specialammo::proximity_now(ship);
+            }
+        } else if e.at_missile && proximity {
+            specialammo::draw_again(ship);
+        }
+        e.at_missile = on;
+        // back to the target: a salvo under way fires without any aim test
+        let node = read::<usize>(ship + OFF_SHIP_TARGET);
+        let back = !on && now > e.last_aimed && now - e.last_aimed < BACK_SECONDS && plausible(node);
+        if on || back {
+            let d = if back { (read::<f32>(node + OFF_POS_X) - sx).hypot(read::<f32>(node + OFF_POS_Y) - sy) } else { 0.0 };
+            for &(gun, prox) in &e.others {
+                let wait = if on { !(prox && proximity) } else { now - e.last_aimed < 0.05 || !(aim_error(gun, ship, d) <= BACK_TOLERANCE) };
+                if wait {
+                    pause(gun);
+                }
+            }
         }
     }
     if !guard {
@@ -478,5 +557,21 @@ pub unsafe fn tick(ship: usize, now: f64) {
             ((gun + OFF_GUN_BLOCK_TIMER) as *mut f32).write_unaligned(0.0);
         }
         ((gun + OFF_GUN_LATCH) as *mut u8).write_unaligned(1);
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn only_37_mm_or_proximity_at_missiles() {
+        // 100 to 230 mm guns of the first group only: not the 57 mm, nor the rockets
+        assert!(proximity_gun(15, 0) && proximity_gun(30, 0) && !proximity_gun(10, 0) && !proximity_gun(52, 0) && !proximity_gun(25, 1));
+        // no 37 mm and no proximity shell: never
+        assert!(!may_turn(0.0, false, false) && !may_turn(0.0, true, false));
+        assert!(may_turn(0.0, false, true));
+        // a few 37 mm rounds: not enough to turn to it, enough to go on
+        assert!(!may_turn(3.0, false, false) && may_turn(3.0, true, false) && may_turn(8.0, false, false));
     }
 }

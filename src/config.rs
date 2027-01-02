@@ -12,6 +12,21 @@ pub(crate) const OLD_CONFIG_PATHS: [&str; 2] = ["Modloader/config/elite_pilot.js
 /// The artillery button picture was elite_pilot_artillery.png up to v1.28.4: a copied setting pointing there is moved
 /// to the new name.
 pub(crate) const OLD_ARTILLERY_FILE: &str = "elite_pilot_artillery.png";
+/// v1.38.87 (Stereosourcil: "ranger les icônes dans un dossier", "ça devrait être dans le dossier media du jeu"): the button pictures are in
+/// Media/Elite_Pilots; (old place, new place). A setting still naming the old place is read as the new one, unless only the old file exists.
+const MOVED_PICTURES: [(&str, &str); 2] = [
+    ("Modloader\\config\\elite_pilots_artillery.png", "Media\\Elite_Pilots\\artillery.png"),
+    ("Modloader\\config\\elite_pilots_standard.png", "Media\\Elite_Pilots\\standard.png"),
+];
+
+/// Where a picture setting points now; `exists` looks a file up.
+fn picture_place(file: &str, exists: impl Fn(&str) -> bool) -> String {
+    let name = file.trim().replace('/', "\\");
+    match MOVED_PICTURES.iter().find(|m| m.0.eq_ignore_ascii_case(&name)) {
+        Some(m) if exists(m.1) || !exists(m.0) => m.1.to_string(),
+        _ => file.to_string(),
+    }
+}
 
 /// Outside a retreat, caution never pushes the ship further than this share of its own weapon reach.
 pub(crate) const FIRING_SHARE: f32 = 0.85;
@@ -110,9 +125,17 @@ pub(crate) struct Config {
     /// v1.21.0 (Stereosourcil, 12/12): allied AI ships take this times the damage (damage.rs), as the game gives the
     /// player's own ship x 0.6. 1 = off.
     pub(crate) ally_damage_taken: f32,
+    /// v1.38.52 (Stereosourcil, 27/12): in a battle every ship, the player's included, takes this times the damage
+    /// (damage.rs), on top of the other factors. 1 = off.
+    pub(crate) all_damage_taken: f32,
+    /// v1.38.52: in a battle every ship burns this times the fuel (combatfuel.rs). 1 = the game's.
+    pub(crate) combat_fuel_use: f32,
     /// v1.38.24 (Stereosourcil, 25/12): every AI ship, allied or enemy, gets the player's damage x 0.6 and blast heat
     /// x 0.5, under the game's own difficulty conditions (durability.rs). ally_damage_taken multiplies on top.
     pub(crate) ai_player_durability: bool,
+    /// v1.38.54 (Stereosourcil, 27/12): a missile's explosion skips that x 0.6 on every ship, the player's included.
+    /// Needs ai_player_durability (durability.rs).
+    pub(crate) missile_full_damage: bool,
     /// v1.38.27: seconds between two allies coming into the battle, instead of hf_ally's 3 (allygap.rs). 3 = hf_ally's.
     pub(crate) ally_gap_seconds: f32,
     /// v1.38.28: with more than 4 ships, turbine and engine sounds are no longer cut and restarted in turn (enginesound.rs).
@@ -150,11 +173,31 @@ pub(crate) struct Config {
     /// v1.38.43 (Stereosourcil, 26/12): Standard allies too slow to dodge a shell (slow.rs) keep this distance (u) from
     /// the enemies, never past FIRING_SHARE x their weapon reach. 0 = off. Default 600.
     pub(crate) slow_ally_distance: f32,
+    /// v1.38.50 (steer/heavy.rs): Standard allies without 180 mm guns keep this distance (u) from an enemy whose 180 mm guns
+    /// are loaded or nearly. 0 = as before 1.38.50. Default 1000.
+    pub(crate) heavy_loaded_distance: f32,
     /// v1.22.0 (target.rs): true = each allied AI ship targets the nearest enemy (not a prize ship).
     pub(crate) target_nearest: bool,
     /// v1.38.8 (Stereosourcil, 19/12): true = the nearest-target rule skips enemies armed only with the smallest guns
     /// while any other enemy is left (target.rs). Default true.
     pub(crate) ally_ignore_light: bool,
+    /// v1.38.63: an enemy with a tank fire is no target while another one is left.
+    pub(crate) ally_ignore_burning: bool,
+    /// v1.38.64: during a missile dodge, the game's push away from the ships around is ignored, except before a
+    /// collision (avoidance.rs).
+    pub(crate) dodge_ignore_neighbours: bool,
+    /// v1.38.67: shells dodged by calibre, from each gun's own shot time (anticipate.rs BY_CALIBRE).
+    pub(crate) shot_by_calibre: bool,
+    /// v1.38.69: allies close in with full magazines and reload further out (steer/press.rs).
+    pub(crate) ally_salvo_approach: bool,
+    /// v1.38.73: armoured allies draw the enemies' fire (steer/decoy.rs).
+    pub(crate) ally_decoy: bool,
+    /// v1.38.80: allies go in while an enemy's rocket launchers reload (steer/rearm.rs).
+    pub(crate) ally_rocket_reload_attack: bool,
+    /// v1.38.81: allies go in for their salvo on their target's least armoured side (steer/weakside.rs).
+    pub(crate) ally_weak_side: bool,
+    /// v1.38.97: an ally slides aside when its own hull blocks its biggest guns (steer/clearguns.rs).
+    pub(crate) ally_clear_guns: bool,
     /// v1.38.18 (Stereosourcil, 20/12): true = a small chevron under friendly ships instead of the game's star
     /// (chevron.rs). Default true.
     pub(crate) ally_chevron: bool,
@@ -165,6 +208,8 @@ pub(crate) struct Config {
     pub(crate) heavy_calibre_key: i32,
     /// v1.38.22: an allied ship with 180 mm guns (heavy_calibre_key) targets the biggest enemy (biggun.rs).
     pub(crate) big_guns_big_targets: bool,
+    /// v1.38.56: ... and before any other an enemy with at least this many working AK-100 (biggun.rs); 0 = off.
+    pub(crate) big_guns_ak100_min: u32,
     /// v1.38.48: an ally fires its special shell only at the right target: armour piercing at this many armour plates or
     /// more, proximity below (specialammo.rs); 0 = off.
     pub(crate) special_ammo_armor: u32,
@@ -237,15 +282,6 @@ pub(crate) struct Config {
     /// v1.28.0 (Stereosourcil's shell dodge, anticipate.rs): seconds before the shot the side is chosen (the reversal against
     /// the slide); before it the slide is kept. Default 1.25 (= 1.27 behaviour).
     pub(crate) shot_reverse_lead: f32,
-    /// v1.28.0: another enemy ship firing within 30 degrees of the held line keeps the side. Default false.
-    pub(crate) shot_same_line_keep: bool,
-    /// v1.28.0: the gun's shells passing closer and closer and no way to speed up: reverse once through the line of
-    /// fire. Default false.
-    pub(crate) shot_recross: bool,
-    /// v1.28.0: a gun firing within 2.5 s: slide across its line before the reversal. Default false.
-    pub(crate) shot_pre_slide: bool,
-    /// v1.28.3: an engine locked, a new side is always the reversal against the slide (anticipate.rs). Default false.
-    pub(crate) shot_locked_reverse: bool,
     /// v1.4: for a shot due or a locked missile, the ship keeps gaining speed along its course (up to 260 u/s, the
     /// AI's cruise governor raised, engines held at full power), as the player does.
     pub(crate) sprint: bool,
@@ -330,6 +366,9 @@ pub(crate) struct Config {
     pub(crate) sprite_artillery_file: String,
     /// v1.36.0: the same for the Standard button (instead of sprite_standard).
     pub(crate) sprite_standard_file: String,
+    /// v1.38.88: the same two for the Bagarreur button.
+    pub(crate) sprite_brawler: String,
+    pub(crate) sprite_brawler_file: String,
     /// Moves the buttons on the planning screen (screen units, y grows downward).
     pub(crate) button_offset_x: f32,
     pub(crate) button_offset_y: f32,
@@ -363,7 +402,10 @@ impl Default for Config {
             standard_dodge: true,
             ai_reload_stock: true,
             ally_damage_taken: 1.0,
+            all_damage_taken: 0.8,
+            combat_fuel_use: 0.8,
             ai_player_durability: true,
+            missile_full_damage: true,
             ally_gap_seconds: 0.5,
             engine_sound_fix: true,
             enemy_missiles_per_ally: 2,
@@ -378,13 +420,23 @@ impl Default for Config {
             missile_flee: true,
             missile_cross: true,
             slow_ally_distance: 600.0,
+            heavy_loaded_distance: 1000.0,
             target_nearest: true,
             ally_ignore_light: true,
+            ally_ignore_burning: true,
+            dodge_ignore_neighbours: true,
+            shot_by_calibre: true,
+            ally_salvo_approach: true,
+            ally_decoy: true,
+            ally_rocket_reload_attack: true,
+            ally_weak_side: true,
+            ally_clear_guns: true,
             ally_chevron: true,
             ally_aim_lines: false,
             over_top_armor_max: 0.25,
             heavy_calibre_key: 25,
             big_guns_big_targets: true,
+            big_guns_ak100_min: 4,
             special_ammo_armor: 10,
             light_bombers: true,
             light_guns_vs_missiles: true,
@@ -416,10 +468,6 @@ impl Default for Config {
             fire_suppression: true,
             anticipate_shots: true,
             shot_reverse_lead: 1.25,
-            shot_same_line_keep: false,
-            shot_recross: false,
-            shot_pre_slide: false,
-            shot_locked_reverse: false,
             sprint: true,
             missile_wide_turns: true,
             ally_flares: true,
@@ -457,8 +505,10 @@ impl Default for Config {
             ak100_reserve_distance: 1000.0,
             sprite_standard: "order_unset".into(),
             sprite_artillery: "order_bombing_on".into(),
-            sprite_artillery_file: "Modloader\\config\\elite_pilots_artillery.png".into(),
-            sprite_standard_file: "Modloader\\config\\elite_pilots_standard.png".into(),
+            sprite_artillery_file: MOVED_PICTURES[0].1.into(),
+            sprite_standard_file: MOVED_PICTURES[1].1.into(),
+            sprite_brawler: "order_support_on".into(),
+            sprite_brawler_file: "Media\\Elite_Pilots\\brawler.png".into(),
             button_offset_x: 0.0,
             button_offset_y: 0.0,
             require_hf_ai: false,
@@ -467,6 +517,15 @@ impl Default for Config {
 }
 
 pub(crate) fn load_config() -> Config {
+    let mut config = read_config();
+    let exists = |p: &str| std::fs::metadata(p).is_ok_and(|m| m.is_file());
+    for file in [&mut config.sprite_artillery_file, &mut config.sprite_standard_file] {
+        *file = picture_place(file, exists);
+    }
+    config
+}
+
+fn read_config() -> Config {
     if std::fs::metadata(CONFIG_PATH).is_err() {
         for old_path in OLD_CONFIG_PATHS {
             if let Ok(old) = std::fs::read_to_string(old_path) {
@@ -504,3 +563,22 @@ pub(crate) fn load_config() -> Config {
 /// and hf_ai's ai_flares, data only as in 1.17.1), so the flares are kept for the missiles that need them.
 pub(crate) const FLARE_VOLLEY_SECONDS: f32 = 4.0;
 pub(crate) const FLARE_DODGE_GAP: f32 = 1.0;
+
+
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn pictures_follow_to_their_folder() {
+        let (old, new) = MOVED_PICTURES[0];
+        assert_eq!(picture_place(old, |_| true), new);
+        assert_eq!(picture_place("Modloader/config/elite_pilots_artillery.png", |p| p == new), new);
+        // only the old file there: still shown
+        assert_eq!(picture_place(old, |p| p == old), old);
+        // the player's own picture, or none
+        assert_eq!(picture_place("my.png", |_| true), "my.png");
+        assert_eq!(picture_place("", |_| true), "");
+    }
+}

@@ -40,7 +40,7 @@ def load(path):
     frames = []
     battles = []  # wall starts from hf_ally
     for l in open(path, encoding='utf-8', errors='replace'):
-        if 'ALLY battle t=' in l:
+        if 'ALLY battle start' in l:
             battles.append(secs(l[11:19]))
         if 'STRACK' not in l:
             continue

@@ -32,7 +32,6 @@ pub(crate) const GROUND_UP_MIN: f32 = 0.3;
 pub(crate) const OPEN_SAFE_DY: f32 = 300.0;
 /// Middle height the slide heads for when it has no better clue (the ground's height changes from map to map).
 pub(crate) const MID_Y: f32 = -1000.0;
-pub(crate) const ORBIT_BOOST_SPEED: f32 = 100.0;
 /// ...unless the enemy group is inward within these distances.
 pub(crate) const CENTER_BLOCK_DX: f32 = 800.0;
 pub(crate) const CENTER_BLOCK_DY: f32 = 500.0;
@@ -117,7 +116,6 @@ pub(super) unsafe fn rule_min_altitude(ctx: &mut Steer) -> bool {
     let mut soonest_missile = ctx.soonest_missile;
     let mut missiles_tracking = ctx.missiles_tracking;
     let mut shells_in = ctx.shells_in;
-    let mut orbiting = ctx.orbiting;
     let mut shell_threat = ctx.shell_threat;
     let mut gx = ctx.gx;
     let mut gy = ctx.gy;
@@ -161,12 +159,10 @@ pub(super) unsafe fn rule_min_altitude(ctx: &mut Steer) -> bool {
         // v0.80: for missiles only in their last MISSILE_BOOST_SECONDS (the player boosts 1.2 to 0.5 s before impact;
         // an earlier boost left it cooling down when it mattered)
         && (soonest_missile < MISSILE_BOOST_SECONDS
-            || shell_threat > BOOST_SHELL_THREAT
-            // v0.83: a slow orbit under shells boosts too (the player boosts 23 % of the time under shells), unless a
-            // missile may need the boost soon
-            || (orbiting && !missile_close && soonest_missile > ORBIT_BOOST_MISSILE_GAP && vel_x.hypot(vel_y) < ORBIT_BOOST_SPEED))
+            || shell_threat > BOOST_SHELL_THREAT)
     {
-        boost::request(creature, now_clock);
+        // v1.38.58: short and at the player's strength when something is about to hit
+        boost::last_moment(creature, now_clock);
     }
     let boosting = boost::active(creature, now_clock);
     // Flying out: nothing may hold it in the arena or send it back to the fight.
@@ -197,7 +193,6 @@ pub(super) unsafe fn rule_min_altitude(ctx: &mut Steer) -> bool {
     ctx.soonest_missile = soonest_missile;
     ctx.missiles_tracking = missiles_tracking;
     ctx.shells_in = shells_in;
-    ctx.orbiting = orbiting;
     ctx.shell_threat = shell_threat;
     ctx.open_at = open_at;
     ctx.spx = spx;
@@ -515,4 +510,53 @@ pub(super) unsafe fn rule_ground_guard(ctx: &mut Steer) {
     ctx.ny = ny;
     ctx.nx = nx;
     ctx.ground = ground;
+}
+
+/// v1.38.62: a ship that wants up (course `ny` < 0) while it goes down faster than this is falling.
+const EASY_FALL_SPEED: f32 = 60.0;
+
+/// v1.38.62: the game's full demand stays near the ground and while falling (position y `sy`, speed `vy`, + = down).
+fn needs_lift(sy: f32, vy: f32, ny: f32) -> bool {
+    sy > GROUND_FLOOR_Y || (vy > EASY_FALL_SPEED && ny < 0.0)
+}
+
+/// 57. EASY (v1.38.62, boost.rs EASY_MAX_STRENGTH): at most full thrust when nothing is being dodged. Not capped: a
+/// boost, an overdrive or a dodge's full power (boost.rs), a shell sidestep, a missile about to arrive, the ground, a
+/// fall, a ship leaving.
+pub(super) unsafe fn rule_easy_thrust(ctx: &mut Steer) {
+    let now = read::<f64>(CLOCK);
+    let sidestep = ctx.rules.iter().any(|r| r.0 == "DODGE" && r.1.hypot(r.2) > 0.05);
+    let missile = ctx.soonest_missile < MISSILE_FLIGHT_SECONDS;
+    if !now.is_finite() || ctx.leaving || ctx.ground || sidestep || missile || needs_lift(ctx.sy, ctx.vel_y, ctx.ny) {
+        return;
+    }
+    boost::easy_thrust(ctx.creature, now, 0.2);
+    ctx.easy = !boost::dodging(ctx.creature, now);
+}
+
+/// 58. AVOID (v1.38.64, avoidance.rs): while a rule flies a missile dodge, the game's push away from the ships around no
+/// longer turns the course, except before a collision.
+pub(super) unsafe fn rule_dodge_free(ctx: &mut Steer) {
+    let now = read::<f64>(CLOCK);
+    if let Some(line) = avoidance::note(ctx.creature, now) {
+        if DEBUG_LOG.load(Ordering::Relaxed) {
+            log::info!("hf_elite_pilots: {line}");
+        }
+    }
+    if ctx.mbeam || ctx.salvo || ctx.mjink || ctx.upturn || ctx.cross || ctx.tight {
+        avoidance::ask(ctx.creature, now, ctx.nx, ctx.ny);
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn lift_is_kept_near_the_ground_and_in_a_fall() {
+        assert!(needs_lift(-200.0, 0.0, 0.0));
+        assert!(needs_lift(-900.0, 90.0, -0.5));
+        // going down on purpose, or level
+        assert!(!needs_lift(-900.0, 90.0, 0.5) && !needs_lift(-900.0, 10.0, -0.5));
+    }
 }

@@ -43,6 +43,8 @@ pub(crate) const ALIGN_GRID: f32 = 100.0;
 pub(crate) const ALIGN_RANGE: f32 = 1500.0;
 pub(crate) const ALIGN_COST: f32 = 50.0;
 pub(crate) const ALIGN_LOW: f32 = -400.0;
+/// v1.38.81: a side of its target all in armour costs as many degrees.
+pub(crate) const ALIGN_ARMOUR: f32 = 15.0;
 pub(crate) const ALIGN_MIN_GAIN: f32 = 8.0;
 pub(crate) const ALIGN_FULL_GAIN: f32 = 45.0;
 /// Under an enemy (ALIGN): lower than it within this many units across.
@@ -270,12 +272,13 @@ pub(super) unsafe fn rule_aim_lines(ctx: &mut Steer) {
     let mut aimers: Vec<(f32, f32, f32, f32)> = Vec::new();
     // v1.1: the enemy shots due within anticipate::LEAD s, aimed at this ship (anticipate.rs)
     let mut shots: Vec<anticipate::Shot> = Vec::new();
-    // v1.28.0 (shot_pre_slide): the guns aiming at the ship and firing within anticipate::PRE_HORIZON, past LEAD
+    // v1.38.67: the guns with proximity shells aiming at the ship and firing within anticipate::PRE_HORIZON, past LEAD
     let mut pre_shots: Vec<anticipate::Shot> = Vec::new();
     // v1.14.2: guns aiming at the ship, within CLOSE_GUN_DISTANCE, firing within CLOSE_GUN_SECONDS (x, y, distance)
     let mut close_guns: Vec<(f32, f32, f32)> = Vec::new();
     // v1.30.0, LINEFIRE (see LINE_FIRE_MARGIN): guns aiming at a friendly ship with this one behind it on the line
     let mut line_fire = 0u32;
+    let mut fire_in = f32::INFINITY;
     let (pf_vx, pf_vy) = ship_velocity(creature, read::<f64>(CLOCK), sx, sy);
     let keep_away = fload(&KEEP_AWAY);
     let own_reach = read::<f32>(creature + OFF_REACH_0).max(read::<f32>(creature + OFF_REACH_1));
@@ -335,7 +338,9 @@ pub(super) unsafe fn rule_aim_lines(ctx: &mut Steer) {
             }
             // v1.5 (RELOAD): never closer than RELOAD_RANGE to an enemy with magazines, harder once they are nearly
             // full (its whole salvo comes next; empty, it counts as no threat below and the allies closed in on it)
-            if reload_rule && d_all.is_finite() && d_all > 1.0 {
+            // v1.38.88: nor off a brawler's target
+            let brawled = ctx.brawl.is_some_and(|b| b.0 == other);
+            if reload_rule && !brawled && d_all.is_finite() && d_all > 1.0 {
                 let range = if own_reach > 0.0 { RELOAD_RANGE.min(own_reach * FIRING_SHARE) } else { RELOAD_RANGE };
                 if d_all < range {
                     if let Some((fill, _)) = refill::magazine(other) {
@@ -366,7 +371,7 @@ pub(super) unsafe fn rule_aim_lines(ctx: &mut Steer) {
                 foes.push((ox, oy, d));
                 foe_hot.push(read::<usize>(other + OFF_TARGET) == creature);
             }
-            if keep_away > 0.0 {
+            if keep_away > 0.0 && !brawled {
                 let enemy_reach = read::<f32>(other + OFF_REACH_0).max(read::<f32>(other + OFF_REACH_1));
                 let mut range = keep_away;
                 if reach_margin > 0.0 && enemy_reach.is_finite() {
@@ -386,7 +391,8 @@ pub(super) unsafe fn rule_aim_lines(ctx: &mut Steer) {
                     ky += dy / d * strength;
                 }
             }
-            if dodge_range > 0.0 && read::<u8>(other + OFF_AI_FLAG) != 0 {
+            // v1.38.88: a brawler in contact does not dodge the 37 / 57 mm
+            if dodge_range > 0.0 && read::<u8>(other + OFF_AI_FLAG) != 0 && !ctx.brawl_small.contains(&other) {
                 let (aim_x, aim_y) = (read::<f32>(other + OFF_AI_AIM), read::<f32>(other + OFF_AI_AIM + 4));
                 let len = aim_x.hypot(aim_y);
                 if len.is_finite() && len > 0.1 {
@@ -409,7 +415,20 @@ pub(super) unsafe fn rule_aim_lines(ctx: &mut Steer) {
                         ax += uy * side * strength;
                         ay += -ux * side * strength;
                         // v0.67: when will its next round land here? Soon = slide off before it fires.
-                        let shot_in = next_shot(other);
+                        // v1.38.67: gun by gun (a full magazine, the trigger delay, reach and barrel); the big guns' shot
+                        // first, the small ones' otherwise
+                        let target = read::<usize>(other + OFF_TARGET);
+                        let away = if target != creature && plausible(target) && live_ship(target) {
+                            (read::<f32>(target + OFF_POS_X) - ox).hypot(read::<f32>(target + OFF_POS_Y) - oy)
+                        } else {
+                            d
+                        };
+                        let by_calibre = anticipate::by_calibre();
+                        let (any, big_fire, small_fire) =
+                            if by_calibre { next_fire(other, away, target == creature, true) } else { (next_shot(other), None, None) };
+                        let (any, small_fire) = if by_calibre && ctx.brawl_contact { (big_fire.map_or(f32::INFINITY, |f| f.tau), None) } else { (any, small_fire) };
+                        let shot_in = any;
+                        fire_in = fire_in.min(shot_in);
                         if d < CLOSE_GUN_DISTANCE && shot_in.is_finite() && shot_in <= CLOSE_GUN_SECONDS && close_guns.len() < 16 {
                             close_guns.push((ox, oy, d));
                         }
@@ -425,25 +444,55 @@ pub(super) unsafe fn rule_aim_lines(ctx: &mut Steer) {
                         if behind_friend {
                             line_fire += 1;
                         }
+                        let rockets = foes::info(other, read::<f64>(CLOCK)).rockets_only;
+                        // v1.38.55, GLIDE: a rocket launcher about to fire at us (the soonest one)
+                        if rockets
+                            && shot_in.is_finite()
+                            && shot_in <= anticipate::LEAD
+                            && (read::<usize>(other + OFF_TARGET) == creature || across.abs() < ANTICIPATE_ACROSS)
+                        {
+                            let lands = shot_in + volley::rocket_seconds(50.0, along);
+                            if ctx.rocket_aim.is_none_or(|(_, i)| lands < i.soonest) {
+                                ctx.rocket_aim = Some((shot_in, volley::Incoming { line: (ux, uy), soonest: lands, count: 0, launch: false, shells: false }));
+                            }
+                        }
                         // v1.1: its own target, or its aim line close by
+                        let prox = big_fire.is_some() && proximity(other);
+                        let fire = big_fire.filter(|f| f.tau <= anticipate::LEAD).or(small_fire).or(big_fire);
+                        let shot_in = if by_calibre { fire.map_or(f32::INFINITY, |f| f.tau) } else { shot_in };
+                        let shot = anticipate::Shot {
+                            gun: other,
+                            ux,
+                            uy,
+                            tau: shot_in,
+                            flight,
+                            along,
+                            big: fire.is_some_and(|f| BIG_KEYS.contains(&f.key)),
+                            prox: prox && fire.is_some_and(|f| BIG_KEYS.contains(&f.key)),
+                            going: fire.is_some_and(|f| f.going),
+                            key: fire.map_or(0, |f| f.key),
+                        };
+                        // proximity shells: the slide starts before the trigger (a longer way to go)
+                        let early = big_fire.filter(|f| prox && f.tau > anticipate::LEAD && f.tau <= anticipate::PRE_HORIZON);
+                        if let Some(f) = early.filter(|_| {
+                            anticipate::enabled()
+                                && (read::<usize>(other + OFF_TARGET) == creature || across.abs() < ANTICIPATE_ACROSS)
+                                && pre_shots.len() < 16
+                        }) {
+                            pre_shots.push(anticipate::Shot { tau: f.tau, big: true, prox: true, going: false, key: f.key, ..shot });
+                        }
                         if anticipate::enabled()
                             && shot_in.is_finite()
                             && shot_in <= anticipate::LEAD
                             && (read::<usize>(other + OFF_TARGET) == creature || across.abs() < ANTICIPATE_ACROSS || behind_friend)
+                            // v1.38.93: a burst under way that goes elsewhere (20:39 log, battle 4 +14.8 s: 57 mm shells
+                            // for the player, 150 to 180 u off, pushed the ally from 360 to 760 u)
+                            && !(shot.going && burst_elsewhere(along, across))
                             && shots.len() < 16
-                            // v1.33.0: rocket launchers are dodged once their rockets fly (rule 4., ROCKET_HORIZON)
-                            && !foes::info(other, read::<f64>(CLOCK)).rockets_only
+                            // v1.33.0: not the rocket launchers (v1.38.55: they have their own dodge, glide.rs)
+                            && !rockets
                         {
-                            shots.push(anticipate::Shot { gun: other, ux, uy, tau: shot_in, flight, along });
-                        } else if anticipate::enabled()
-                            && anticipate::pre_slide()
-                            && shot_in.is_finite()
-                            && shot_in > anticipate::LEAD
-                            && shot_in <= anticipate::PRE_HORIZON
-                            && (read::<usize>(other + OFF_TARGET) == creature || across.abs() < ANTICIPATE_ACROSS || behind_friend)
-                            && pre_shots.len() < 16
-                        {
-                            pre_shots.push(anticipate::Shot { gun: other, ux, uy, tau: shot_in, flight, along });
+                            shots.push(shot);
                         }
                     }
                 }
@@ -464,6 +513,7 @@ pub(super) unsafe fn rule_aim_lines(ctx: &mut Steer) {
     ctx.shots = shots;
     ctx.pre_shots = pre_shots;
     ctx.close_guns = close_guns;
+    ctx.fire_in = fire_in;
     ctx.line_fire = line_fire;
     ctx.pf_vx = pf_vx;
     ctx.pf_vy = pf_vy;
@@ -1029,6 +1079,11 @@ pub(super) unsafe fn rule_crossing(ctx: &mut Steer) {
     ctx.missile_middle = missile_middle;
 }
 
+/// (x, y) is the enemy whose fire the ship draws (decoy.rs).
+pub(super) fn drawn(decoy: Option<(usize, f32, f32, bool)>, (x, y): (f32, f32)) -> bool {
+    decoy.is_some_and(|c| c.1 == x && c.2 == y)
+}
+
 pub(super) unsafe fn rule_under_target(ctx: &mut Steer) {
     let creature = ctx.creature;
     let leaving = ctx.leaving;
@@ -1080,14 +1135,14 @@ pub(super) unsafe fn rule_under_target(ctx: &mut Steer) {
     let now_f = read::<f64>(CLOCK);
     let foe_info: Vec<foes::Info> = enemy_ships.iter().map(|&e| foes::info(e, now_f)).collect();
     let heavy_pos: Vec<(f32, f32)> =
-        enemy_pos.iter().zip(&foe_info).filter(|(_, i)| i.heavy).map(|(&p, _)| p).collect();
+        enemy_pos.iter().zip(&foe_info).filter(|(_, i)| i.heavy).map(|(&p, _)| p).filter(|&p| !drawn(ctx.decoy, p)).collect();
     // v1.38.43 (slow.rs): too slow to dodge a shell, the ship keeps its distance from every enemy
     let mut slow_hold = 0.0f32;
     if slow::distance() > 0.0 && sheet(ctx.profile).goes_close {
         if let Some(v) = body_velocity(creature) {
-            let (slow, line) = slow::note(creature, now_f, v);
+            let (slow, line) = slow::note(creature, now_f, v, light::is_light(creature));
             if let Some(line) = line.filter(|_| DEBUG_LOG.load(Ordering::Relaxed)) {
-                log::info!("hf_elite_pilots: {line}");
+                log::info!("hf_elite_pilots: {line} | thrust/weight {:.2}, light {}", light::ratio(creature), light::is_light(creature) as u8);
             }
             if slow {
                 let reach = ctx.own_reach_2;
@@ -1095,10 +1150,14 @@ pub(super) unsafe fn rule_under_target(ctx: &mut Steer) {
             }
         }
     }
+    // v1.38.73: a decoy goes closer (decoy.rs)
+    if ctx.decoy.is_some() {
+        slow_hold = slow_hold.min(decoy::STOP);
+    }
     ctx.slow_hold = slow_hold;
     let near_heavy = |x: f32, y: f32| heavy_pos.iter().any(|h| (h.0 - x).hypot(h.1 - y) < HEAVY_DISTANCE);
     // v1.38.2: not for a profile that does not go in close (Artillerie)
-    if !leaving && sheet(ctx.profile).goes_close && slow_hold <= 0.0 && shots.is_empty() && missiles_on_us == 0 && sx.is_finite() && sy.is_finite() {
+    if !leaving && sheet(ctx.profile).goes_close && ctx.brawl.is_none() && slow_hold <= 0.0 && shots.is_empty() && missiles_on_us == 0 && sx.is_finite() && sy.is_finite() {
         let (ready, total) = guns_ready(creature, UNDER_FIRE_SECONDS);
         if total > 0 && ready * 2 >= total {
             let speed_u = if vel_x.is_finite() && vel_y.is_finite() { vel_x.hypot(vel_y).max(UNDER_MIN_SPEED) } else { UNDER_MIN_SPEED };
@@ -1120,7 +1179,7 @@ pub(super) unsafe fn rule_under_target(ctx: &mut Steer) {
                         continue;
                     }
                     (ty, false)
-                } else if info.is_some_and(|f| f.top_cover.is_finite() && f.top_cover < over_max) {
+                } else if info.is_some_and(|f| f.top_cover.is_finite() && f.top_cover < over_max && !(f.bottom_cover + 0.1 < f.top_cover)) {
                     let ty = (ey - OVER_HEIGHT).max(OVER_CEIL_Y);
                     if ty > ey - UNDER_MIN_GAP {
                         continue;
@@ -1228,7 +1287,7 @@ pub(super) unsafe fn rule_close(ctx: &mut Steer) {
         .min_by(|a, b| a.0.partial_cmp(&b.0).unwrap_or(std::cmp::Ordering::Equal));
     let (close_x, close_y, close_range, close_d) = match heavy_near {
         Some((d, hx, hy)) => (hx, hy, HEAVY_DISTANCE, d),
-        None => (nearest_enemy_x, nearest_enemy_y, CLOSE_DISTANCE, nearest_enemy),
+        None => (nearest_enemy_x, nearest_enemy_y, if ctx.decoy.is_some() { CLOSE_DISTANCE.min(ctx.decoy_stop) } else { CLOSE_DISTANCE }, nearest_enemy),
     };
     let heavy_close = heavy_near.is_some();
     if !leaving && under_target.is_none() && close_d.is_finite() && close_d < close_range && close_x.is_finite() {
@@ -1268,10 +1327,11 @@ pub(super) unsafe fn rule_close(ctx: &mut Steer) {
     // v1.38.20, HEAVYHOLD (see heavy_wanted): off the heavy enemy the ship is, or soon will be, the furthest inside of
     let mut heavy_hold = false;
     if !leaving && !retreat && profile.goes_close {
-        let wanted = heavy_wanted(own_reach);
-        let worst = heavy_pos
+        // v1.38.50: the distance to each one from heavy.rs
+        let worst = ctx
+            .heavies
             .iter()
-            .filter_map(|&(hx, hy)| {
+            .filter_map(|&heavy::Heavy { x: hx, y: hy, wanted, .. }| {
                 let (dx, dy) = (sx - hx, sy - hy);
                 let d = dx.hypot(dy);
                 if !(d.is_finite() && d > 1.0) {
@@ -1279,11 +1339,11 @@ pub(super) unsafe fn rule_close(ctx: &mut Steer) {
                 }
                 let closing = (-(ctx.vel_x * dx + ctx.vel_y * dy) / d).max(0.0);
                 let ahead = if closing.is_finite() { d - closing * RANGE_LOOKAHEAD } else { d };
-                (ahead < wanted).then_some((ahead, dx / d, dy / d))
+                (ahead < wanted).then_some((ahead - wanted, dx / d, dy / d))
             })
             .min_by(|a, b| a.0.partial_cmp(&b.0).unwrap_or(std::cmp::Ordering::Equal));
-        if let Some((ahead, ux, uy)) = worst {
-            let k = ((wanted - ahead) / RANGE_RAMP).min(1.0) * RANGE_WEIGHT;
+        if let Some((over, ux, uy)) = worst {
+            let k = (-over / RANGE_RAMP).min(1.0) * RANGE_WEIGHT;
             rgx = ux * k;
             rgy = uy * k;
             if sy > GROUND_FLOOR_Y && rgy > 0.0 {
@@ -1297,9 +1357,16 @@ pub(super) unsafe fn rule_close(ctx: &mut Steer) {
     // v1.38.43 (slow.rs): a slow ally, off every enemy it is, or soon will be, too close to. The pushes add up (between
     // two enemies they cancel out instead of swinging from one to the other), RANGE_WEIGHT at most in all.
     if !leaving && !retreat && ctx.slow_hold > 0.0 {
-        let wanted = ctx.slow_hold;
+        let hold = ctx.slow_hold;
         let (mut ox, mut oy) = (0.0f32, 0.0f32);
-        for &(ex, ey) in &ctx.enemy_pos {
+        // v1.38.90: but the rocket launcher that reloads (rearm.rs)
+        let now = read::<f64>(CLOCK);
+        for (&e, &(ex, ey)) in ctx.enemy_ships.iter().zip(&ctx.enemy_pos) {
+            if rearm::open(ctx.creature, e, now) {
+                continue;
+            }
+            // v1.38.75: the enemy whose fire it draws, with the distance of decoy.rs
+            let wanted = if drawn(ctx.decoy, (ex, ey)) { ctx.decoy_stop } else { hold };
             let (dx, dy) = (sx - ex, sy - ey);
             let d = dx.hypot(dy);
             if !(d.is_finite() && d > 1.0) {
@@ -1399,6 +1466,9 @@ pub(super) unsafe fn rule_align_target(ctx: &mut Steer) {
             friends.iter().any(|f| (x - f.1).hypot(y - f.2) < ALIGN_FRIEND_GAP)
                 || others.iter().any(|o| (x - o.0).hypot(y - o.1) < ALIGN_FRIEND_GAP)
         };
+        // v1.38.81: of two points as good, the one on the least armoured side of its target (weakside.rs)
+        let target = read::<usize>(creature + OFF_TARGET);
+        let aim = ctx.enemy_ships.iter().zip(&enemy_pos).find(|(&e, _)| e == target).map(|(&e, &p)| (p, foes::info(e, now_al).sides));
         let mut best: Option<(f32, f32, f32, f32)> = None; // (x, y, arc, score)
         let lim = ARENA_X - WALL_GUARD_MIN;
         let steps_x = (2.0 * lim / ALIGN_GRID) as i32;
@@ -1411,7 +1481,8 @@ pub(super) unsafe fn rule_align_target(ctx: &mut Steer) {
                     continue;
                 }
                 let arc = enemy_arc(cx, cy, &enemy_pos);
-                let score = arc + d / ALIGN_COST;
+                let armour = aim.map_or(0.0, |(p, sides)| weakside::armour_toward(&sides, (cx, cy), p));
+                let score = arc + d / ALIGN_COST + if armour.is_finite() { armour * ALIGN_ARMOUR } else { 0.0 };
                 if best.map_or(true, |b| score < b.3) {
                     best = Some((cx, cy, arc, score));
                 }
@@ -1578,7 +1649,7 @@ pub(super) unsafe fn rule_strike(ctx: &mut Steer) {
             0
         } else if !dodges {
             1
-        } else if !sheet(profile_id).goes_close {
+        } else if !sheet(profile_id).goes_close || ctx.brawl.is_some() {
             STRIKE_WHY_PROFILE
         } else if missiles_on_us > 0 {
             2
@@ -1734,7 +1805,7 @@ pub(super) unsafe fn rule_isolated(ctx: &mut Steer) {
         let now_i = read::<f64>(CLOCK);
         // (enemy, x, y, distance, exposure)
         let mut cands: Vec<(usize, f32, f32, f32, f32)> = Vec::new();
-        if !leaving && dodges && !strike_on && ctx.volley.is_none() && ctx.volley_in.is_none() && !ctx.heavy_hold && aimed_at == 0 && missiles_on_us == 0 && shots.is_empty()
+        if !leaving && dodges && !strike_on && !ctx.press && !ctx.refilling && !ctx.rearm && ctx.decoy.is_none() && ctx.volley.is_none() && ctx.volley_in.is_none() && !ctx.heavy_hold && aimed_at == 0 && missiles_on_us == 0 && shots.is_empty()
             && under_target.is_none() && sx.is_finite() && sy.is_finite() && sheet(ctx.profile).goes_close
         {
             // the armed enemy guns and their aim lines (position, unit aim)
@@ -1753,6 +1824,10 @@ pub(super) unsafe fn rule_isolated(ctx: &mut Steer) {
             for (&(ex, ey), &e) in enemy_pos.iter().zip(&enemy_ships) {
                 let d = (ex - sx).hypot(ey - sy);
                 if !(d.is_finite() && d > ISOLATED_STOP) || cands.len() >= 16 {
+                    continue;
+                }
+                // v1.38.50: a light ally goes neither to a 180 mm enemy nor past one
+                if ctx.heavy_light && heavy::way_too_close(&ctx.heavies, (sx, sy), (ex, ey), ISOLATED_STOP) {
                     continue;
                 }
                 let mut exposure = 0.0f32;
@@ -1831,6 +1906,14 @@ pub(super) unsafe fn rule_isolated(ctx: &mut Steer) {
     ctx.isolated_on = isolated_on;
 }
 
+/// A burst whose aim passes this far from the ship (u, and share of the distance) is not for it.
+const ELSEWHERE: f32 = 120.0;
+const ELSEWHERE_SHARE: f32 = 0.45;
+
+fn burst_elsewhere(along: f32, across: f32) -> bool {
+    across.abs() > ELSEWHERE.max(ELSEWHERE_SHARE * along)
+}
+
 pub(super) unsafe fn rule_target(ctx: &mut Steer) {
     let creature = ctx.creature;
     let leaving = ctx.leaving;
@@ -1842,7 +1925,12 @@ pub(super) unsafe fn rule_target(ctx: &mut Steer) {
     let mut nx = ctx.nx;
     // 52. v1.22.0 (target.rs, Stereosourcil: "il faut que l'allié cible l'ennemi le plus proche"): target = nearest enemy
     // v1.38.22: a ship with 180 mm guns has its own choice (biggun.rs)
-    if !leaving && allied_ai(creature) && !biggun::chooses(creature) && !bombers::chooses(creature) {
+    if let Some((e, _, _)) = ctx.brawl {
+        // v1.38.88: a brawler's own choice (brawl.rs)
+        if target::aim_at(creature, e) && DEBUG_LOG.load(Ordering::Relaxed) {
+            log::info!("hf_elite_pilots: TARGET {creature:#x} t {:.2}: brawler, enemy {e:#x}", read::<f64>(CLOCK));
+        }
+    } else if !leaving && allied_ai(creature) && !biggun::chooses(creature) && !bombers::chooses(creature) {
         if let Some(line) = target::choose(creature, sx, sy, &enemy_ships, read::<f64>(CLOCK), false) {
             if DEBUG_LOG.load(Ordering::Relaxed) {
                 log::info!("hf_elite_pilots: {line}");
@@ -1854,4 +1942,17 @@ pub(super) unsafe fn rule_target(ctx: &mut Steer) {
     ctx.ctrace = ctrace;
     ctx.ny = ny;
     ctx.nx = nx;
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn a_burst_for_someone_else() {
+        // 01/01 20:39 log, t 389.6 to 390.9: 57 mm shells, 300 u away, 150 to 180 u beside the ally
+        assert!(burst_elsewhere(324.0, -180.0) && burst_elsewhere(299.0, -147.0) && burst_elsewhere(318.0, 160.0));
+        // close to the hull, or far away where the aim still moves
+        assert!(!burst_elsewhere(300.0, 60.0) && !burst_elsewhere(900.0, 240.0));
+    }
 }

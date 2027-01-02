@@ -11,12 +11,12 @@ use std::sync::Mutex;
 
 /// A volley ends when nothing has come at the ship for this long (s).
 pub(crate) const GAP: f64 = 0.4;
+/// v1.38.89: between two rockets of a salvo the side is kept this long at most (s).
+const SALVO_GAP: f64 = 2.5;
 /// The course is left alone while it points at least this much (cosine) to the held side; else it takes that side.
 pub(crate) const KEEP_COS: f32 = 0.7;
 /// Under this speed across the line (u/s) the ship is not sliding: the side with the most room.
 pub(crate) const SLIDE: f32 = 30.0;
-/// Time (s) a ship needs to turn its slide round and be off the line; with less, it goes on with its slide.
-pub(crate) const REVERSE_SECONDS: f32 = 1.3;
 /// Rockets (RSZO 220) leave at ~45 u/s and speed up by ~450 u/s2 for 1.5 s, to ~675 (27/12 log): under ROCKET_CRUISE
 /// they are taken by the direction they leave in, within ROCKET_AIM_COS (12 degrees) of the ship or of where it will be.
 const ROCKET_CRUISE: f32 = 600.0;
@@ -43,10 +43,12 @@ pub(crate) struct Incoming {
     pub count: u32,
     /// Rockets still speeding up.
     pub launch: bool,
+    /// Shells among them.
+    pub shells: bool,
 }
 
 /// Seconds a rocket at speed `v` needs to fly `d` u.
-fn rocket_seconds(v: f32, d: f32) -> f32 {
+pub(crate) fn rocket_seconds(v: f32, d: f32) -> f32 {
     let burn = ((ROCKET_TOP - v) / ROCKET_ACCEL).max(0.0);
     let far = v * burn + 0.5 * ROCKET_ACCEL * burn * burn;
     if d > far {
@@ -60,7 +62,7 @@ fn rocket_seconds(v: f32, d: f32) -> f32 {
 /// `rocket_horizon` s.
 pub(crate) fn incoming(p: (f32, f32), v: (f32, f32), lane: f32, horizon: f32, rocket_horizon: f32, rounds: impl Iterator<Item = Round>) -> Option<Incoming> {
     let (mut lx, mut ly, mut total) = (0.0f32, 0.0f32, 0.0f32);
-    let mut out = Incoming { line: (0.0, 0.0), soonest: f32::INFINITY, count: 0, launch: false };
+    let mut out = Incoming { line: (0.0, 0.0), soonest: f32::INFINITY, count: 0, launch: false, shells: false };
     for r in rounds {
         let (rx, ry) = (p.0 - r.x, p.1 - r.y);
         let speed = r.vx.hypot(r.vy);
@@ -108,6 +110,7 @@ pub(crate) fn incoming(p: (f32, f32), v: (f32, f32), lane: f32, horizon: f32, ro
         total += k;
         out.count += 1;
         out.launch |= launch;
+        out.shells |= r.rocket.is_none();
         out.soonest = out.soonest.min(t);
     }
     if out.count == 0 {
@@ -120,8 +123,26 @@ pub(crate) fn incoming(p: (f32, f32), v: (f32, f32), lane: f32, horizon: f32, ro
     Some(out)
 }
 
-/// The side to take when rockets leave: across their line, against the slide when there is time to turn it round, with
-/// it otherwise; without a slide, the one with the most room. Never a `bad` one while the other is free. None: no line.
+/// Whether rocket `r` lands within `seconds` less than `lane` from the middle of a ship at `p`, moving at `v` and
+/// gaining `accel` (u/s2, a vector).
+pub(crate) fn rocket_hits(r: &Round, p: (f32, f32), v: (f32, f32), accel: (f32, f32), lane: f32, seconds: f32) -> bool {
+    let Some(from) = r.rocket else { return false };
+    let speed = r.vx.hypot(r.vy);
+    let from = if speed < ROCKET_CRUISE { from } else { (0.0, 0.0) };
+    let (wx, wy) = (r.vx - from.0, r.vy - from.1);
+    let w = wx.hypot(wy);
+    let t = rocket_seconds(speed.min(ROCKET_TOP), (p.0 - r.x).hypot(p.1 - r.y));
+    if !(w > 1.0 && t < seconds) {
+        return false;
+    }
+    let dx = p.0 + (v.0 - from.0) * t + 0.5 * accel.0 * t * t - r.x;
+    let dy = p.1 + (v.1 - from.1) * t + 0.5 * accel.1 * t * t - r.y;
+    (dx * wx + dy * wy) / w > -lane && (dx * wy - dy * wx).abs() / w < lane
+}
+
+/// The side to take when rockets leave or are about to: across their line, with the slide (v1.38.55, Stereosourcil's slow
+/// glide, see glide.rs; before: against it when there was time to turn round), unless it has no room at all; without
+/// a slide, the one with the most room. Never a `bad` one while the other is free. None: no line.
 pub(crate) fn launch_side(inc: &Incoming, v: (f32, f32), bad: &dyn Fn(f32, f32) -> bool, room: &dyn Fn(f32, f32) -> f32) -> Option<(f32, f32)> {
     let (lx, ly) = inc.line;
     if lx == 0.0 && ly == 0.0 {
@@ -129,11 +150,8 @@ pub(crate) fn launch_side(inc: &Incoming, v: (f32, f32), bad: &dyn Fn(f32, f32) 
     }
     let (px, py) = (-ly, lx);
     let slide = v.0 * px + v.1 * py;
-    let plus = if slide.abs() >= SLIDE {
-        (slide > 0.0) != (inc.soonest > REVERSE_SECONDS)
-    } else {
-        room(px, py) >= room(-px, -py)
-    };
+    let (rp, rm) = (room(px, py), room(-px, -py));
+    let plus = if slide.abs() >= SLIDE && (rp > 0.0) == (rm > 0.0) { slide > 0.0 } else { rp >= rm };
     let side = if plus { (px, py) } else { (-px, -py) };
     match (bad(side.0, side.1), bad(-side.0, -side.1)) {
         (false, _) => Some(side),
@@ -149,6 +167,9 @@ struct Hold {
     dir: (f32, f32),
     since: f64,
     seen: f64,
+    /// Last time rounds came or were about to, and nothing but rockets.
+    real: f64,
+    rockets: bool,
 }
 static HOLDS: Mutex<Option<HashMap<usize, Hold>>> = Mutex::new(None);
 
@@ -173,12 +194,26 @@ pub(crate) fn held(ship: usize, now: f64, inc: Option<&Incoming>) -> Option<(f32
         return None;
     }
     if let Some(i) = inc {
-        h.seen = now;
+        (h.seen, h.real) = (now, now);
+        h.rockets = !i.shells;
         if i.line != (0.0, 0.0) {
             h.dir = follow(h, i.line);
         }
     }
     Some(h.dir)
+}
+
+/// v1.38.89 (Stereosourcil's correction, 01/01 14:17 log: between two rockets of one salvo the ally turned along their line):
+/// the side goes on with the rockets still to come (a launcher in the middle of its salvo). Called before `held`.
+pub(crate) fn wait_next(ship: usize, now: f64, salvo_on: impl FnOnce() -> bool) -> bool {
+    let Ok(mut g) = HOLDS.try_lock() else { return false };
+    let Some(h) = g.as_mut().and_then(|m| m.get_mut(&ship)) else { return false };
+    let alive = now >= h.seen && now - h.seen <= GAP;
+    if !(alive && h.rockets && now >= h.real && now - h.real <= SALVO_GAP && salvo_on()) {
+        return false;
+    }
+    h.seen = now;
+    true
 }
 
 /// Takes `dir` as the side of the volley that begins (or, a wall being in the way, of what is left of it).
@@ -189,7 +224,7 @@ pub(crate) fn take(ship: usize, now: f64, dir: (f32, f32)) {
             m.retain(|_, h| (now - h.seen).abs() < 10.0);
         }
         let since = m.get(&ship).map_or(now, |h| h.since);
-        m.insert(ship, Hold { first: dir, dir, since, seen: now });
+        m.insert(ship, Hold { first: dir, dir, since, seen: now, real: now, rockets: false });
     }
 }
 
@@ -218,7 +253,10 @@ mod tests {
         let i = incoming(a2, v2, 137.0, 2.5, 4.0, rounds.iter().copied()).expect("rockets seen");
         assert!(i.launch && i.count == 2 && i.soonest > 1.3, "{i:?}");
         let room = |x: f32, _: f32| if x > 0.0 { 2000.0 } else { 900.0 };
-        assert!(launch_side(&i, v2, &FREE, &room).unwrap().0 < -0.9);
+        // A2 goes on to the right, as it slides (v1.38.55), unless a wall or an enemy is there
+        assert!(launch_side(&i, v2, &FREE, &room).unwrap().0 > 0.9);
+        assert!(launch_side(&i, v2, &|x, _| x > 0.0, &room).unwrap().0 < -0.9);
+        assert!(launch_side(&i, v2, &FREE, &|x, _| if x > 0.0 { 0.0 } else { 900.0 }).unwrap().0 < -0.9);
         // A1 hardly slides, an enemy on its right
         let (a1, v1) = ((-612.0, -500.0), (27.0, -97.0));
         let i = incoming(a1, v1, 129.0, 2.5, 4.0, rounds.iter().copied()).expect("rockets seen");
@@ -229,8 +267,19 @@ mod tests {
     }
 
     #[test]
+    fn rocket_about_to_hit() {
+        let r = rocket(0.0, 0.0, 0.0, -600.0);
+        let hits = |v, a| rocket_hits(&r, (0.0, -400.0), v, a, 60.0, 1.0);
+        assert!(hits((0.0, 0.0), (0.0, 0.0)) && hits((60.0, 0.0), (35.0, 0.0)));
+        assert!(!hits((120.0, 0.0), (35.0, 0.0)));
+        // too far to be urgent, or already past
+        assert!(!rocket_hits(&r, (0.0, -900.0), (0.0, 0.0), (0.0, 0.0), 60.0, 1.0));
+        assert!(!rocket_hits(&r, (0.0, 300.0), (0.0, 0.0), (0.0, 0.0), 60.0, 1.0));
+    }
+
+    #[test]
     fn side_is_held() {
-        let up = Incoming { line: (0.0, -1.0), soonest: 1.0, count: 1, launch: false };
+        let up = Incoming { line: (0.0, -1.0), soonest: 1.0, count: 1, launch: false, shells: false };
         let tilted = Incoming { line: (0.4, -0.9165), ..up };
         let across = Incoming { line: (-1.0, 0.0), ..up };
         take(7, 10.0, (-1.0, 0.0));
@@ -243,5 +292,17 @@ mod tests {
         // the clock going back (another battle)
         take(8, 50.0, (1.0, 0.0));
         assert!(held(8, 1.0, Some(&up)).is_none());
+        // between two rockets of a salvo: kept, 2.5 s at most; not for shells, nor once the launcher is empty
+        let rocket = Incoming { launch: true, ..up };
+        take(9, 10.0, (-1.0, 0.0));
+        held(9, 10.1, Some(&rocket));
+        for i in 1..=24 {
+            assert!(wait_next(9, 10.1 + 0.1 * i as f64, || true));
+        }
+        assert!(held(9, 12.6, None).is_some() && !wait_next(9, 12.7, || true));
+        held(9, 12.7, Some(&rocket));
+        assert!(!wait_next(9, 12.8, || false) && wait_next(9, 12.8, || true));
+        held(9, 12.9, Some(&Incoming { shells: true, ..up }));
+        assert!(!wait_next(9, 13.0, || true));
     }
 }

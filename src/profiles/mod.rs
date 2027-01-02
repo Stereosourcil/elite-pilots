@@ -3,9 +3,11 @@
 //! button picture settings (precombat.rs paints one button state per sheet, in `ALL` order).
 
 mod artillery;
+mod brawler;
 mod standard;
 
 pub(crate) use artillery::*;
+pub(crate) use brawler::*;
 pub(crate) use standard::*;
 
 use std::collections::HashMap;
@@ -16,6 +18,7 @@ use crate::*;
 
 pub(crate) const PROFILE_STANDARD: u32 = 0;
 pub(crate) const PROFILE_ARTILLERY: u32 = 1;
+pub(crate) const PROFILE_BRAWLER: u32 = 2;
 
 /// What sets one profile apart from the others.
 pub(crate) struct Profile {
@@ -39,13 +42,15 @@ pub(crate) struct Profile {
     pub(crate) goes_close: bool,
     /// v1.38.2: holds its `standoff` distance from the nearest enemy with its own push (RANGE).
     pub(crate) holds_range: bool,
+    /// v1.38.88: goes into contact with enemies of its calibre or less (steer/brawl.rs), no fall-back on pressure alone.
+    pub(crate) brawls: bool,
     /// The stand-off distance from the stock one (`None` = keep stock): weapon reach, stock distance, caution,
     /// falling back.
     pub(crate) standoff: fn(f32, f32, f32, bool) -> Option<f32>,
 }
 
 /// Every profile, by id; the planning screen button goes through them in this order.
-pub(crate) static ALL: [&Profile; 2] = [&STANDARD, &ARTILLERY];
+pub(crate) static ALL: [&Profile; 3] = [&STANDARD, &ARTILLERY, &BRAWLER];
 
 /// Profile of ships nobody chose a profile for.
 pub(crate) static DEFAULT_PROFILE: AtomicU32 = AtomicU32::new(PROFILE_STANDARD);

@@ -176,6 +176,10 @@ pub(crate) unsafe fn body_velocity(ship: usize) -> Option<(f32, f32)> {
 
 pub(crate) const OFF_GUN_RATE_TIMER: usize = 0x86c;
 pub(crate) const OFF_GUN_BLOCK_TIMER: usize = 0x870;
+/// v1.38.67: the trigger was pulled (u8), the AI empties the magazine (u8), the barrel's angle (rad, -atan2(x, y)).
+pub(crate) const OFF_GUN_PULLED: usize = 0x874;
+pub(crate) const OFF_GUN_LATCH: usize = 0x875;
+pub(crate) const OFF_GUN_ANGLE: usize = 0x138;
 
 pub(crate) const OFF_GUN_GROUPS: [usize; 2] = [0x13a8, 0x13c0];
 pub(crate) const OFF_LINK_TARGET: usize = 8;

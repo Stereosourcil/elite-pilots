@@ -21,6 +21,7 @@ pub(crate) static STANDARD: Profile = Profile {
     may_retreat: || STANDARD_RETREAT.load(Ordering::Relaxed),
     goes_close: true,
     holds_range: false,
+    brawls: false,
     standoff,
 };
 

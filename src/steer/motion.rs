@@ -60,6 +60,8 @@ pub(crate) const APPROACH_TURN_COS: f32 = 0.5;
 /// SPRINT_ROOM_MIN_SPEED) plus 150, and never under BEAM_MIN_ROOM.
 pub(crate) const SPRINT_ROOM_SECONDS: f32 = 1.2;
 pub(crate) const SPRINT_ROOM_MIN_SPEED: f32 = 100.0;
+/// v1.38.71: a locked missile this close (s) when an edge cuts the sprint: the speed is kept (see rule_sprint).
+const HOLD_SPEED_SECONDS: f32 = 2.0;
 /// v1.4.1, sprint: a course this close to the enemy group's direction never starts one (cos, ~41 degrees) and cuts one
 /// under way (~32 degrees); v1.4 used BEAM_FOES_COS (72 degrees).
 pub(crate) const SPRINT_FOES_START_COS: f32 = 0.75;
@@ -75,6 +77,12 @@ pub(crate) const CROSS_SPRINT_COS: f32 = 0.5;
 /// THREAT_SPRINT_AIMED guns aim at the ship, started below THREAT_SPRINT_SPEED (kept while the threat lasts).
 pub(crate) const THREAT_SPRINT_MISSILE_SECONDS: f32 = 4.0;
 pub(crate) const THREAT_SPRINT_AIMED: u32 = 2; // v1.20.8 tried 3 (hit worse, failures 16 / 30)
+/// v1.38.82 (Stereosourcil, 31/12: "parfois les alliés boost vraiment pour rien"; 27-31 % of the sprint time had nothing to
+/// dodge): the guns count only when one of them fires within this long (s), and never toward a 180 mm enemy with
+/// proximity shells nearer than its distance + THREAT_HEAVY_MARGIN (20:27 log, t 39-43: 190 u/s straight at one).
+pub(crate) const THREAT_FIRE_SECONDS: f32 = 2.0;
+pub(crate) const THREAT_HEAVY_MARGIN: f32 = 800.0;
+pub(crate) const THREAT_HEAVY_COS: f32 = 0.3;
 pub(crate) const THREAT_SPRINT_SPEED: f32 = 150.0; // v1.20.6 tried 200 (worse)
 /// v1.16.3: during that sprint the course turns at most THREAT_TURN_DEG per THREAT_TURN_SECONDS from the last tick's
 /// (MBEAM, the last-second break and the missile / gun / ground guards are not limited).
@@ -424,8 +432,7 @@ pub(super) unsafe fn rule_stock_course(ctx: &mut Steer) -> bool {
     // v1.38.20, HEAVYHOLD (see placement::heavy_wanted): the same toward each 180 mm enemy, fading out from the held
     // distance to RANGE_APPROACH_MARGIN outside it, so the ally still closes in to fire
     if !leaving && !retreat && profile.goes_close {
-        let wanted = heavy_wanted(ctx.own_reach_2);
-        for &(hx, hy) in &ctx.heavy_pos {
+        for &heavy::Heavy { x: hx, y: hy, wanted, .. } in &ctx.heavies {
             let (ex, ey) = (hx - sx, hy - sy);
             let d = ex.hypot(ey);
             if d.is_finite() && d > 1.0 && d < wanted + RANGE_APPROACH_MARGIN {
@@ -440,8 +447,13 @@ pub(super) unsafe fn rule_stock_course(ctx: &mut Steer) -> bool {
     }
     // v1.38.43 (slow.rs): the same for a slow ally, toward each enemy
     if !leaving && !retreat && ctx.slow_hold > 0.0 {
-        let wanted = ctx.slow_hold;
-        for &(ex, ey) in &ctx.enemy_pos {
+        let hold = ctx.slow_hold;
+        let now = read::<f64>(CLOCK);
+        for (&e, &(ex, ey)) in ctx.enemy_ships.iter().zip(&ctx.enemy_pos) {
+            if rearm::open(ctx.creature, e, now) {
+                continue;
+            }
+            let wanted = if placement::drawn(ctx.decoy, (ex, ey)) { ctx.decoy_stop } else { hold };
             let (ex, ey) = (ex - sx, ey - sy);
             let d = ex.hypot(ey);
             if d.is_finite() && d > 1.0 && d < wanted + RANGE_APPROACH_MARGIN {
@@ -675,8 +687,9 @@ pub(super) unsafe fn rule_crowd_boost(ctx: &mut Steer) {
     // v1.4: with the sprint, only for a shot due or shells coming (78 % of the allies' boosts were outside the 0.3-1.2 s
     // before a shell arrived, 34 % of them these ones; their engines were at 300 degrees or more 21 % of the time under
     // fire, which refused the boost when a shot came)
-    let shot_due = !sprint::enabled() || anti.as_ref().is_some_and(|a| !a.soft) || shells_in > 0;
-    if dodges && !leaving && shot_due && (aimed_at >= CROWD_BOOST_AIMED || fired_at) && !missile_close && soonest_missile > ORBIT_BOOST_MISSILE_GAP {
+    // v1.38.67: not for the 37 and 57 mm alone
+    let shot_due = !sprint::enabled() || anti.as_ref().is_some_and(|a| !a.soft && a.boost) || shells_in > 0;
+    if dodges && !leaving && shot_due && (aimed_at >= CROWD_BOOST_AIMED || fired_at) && !missile_close && soonest_missile > CROWD_BOOST_MISSILE_GAP {
         let speed = vel_x.hypot(vel_y);
         let n = nx.hypot(ny);
         if speed.is_finite() && speed >= CROWD_BOOST_SPEED && speed < FAST_BOOST_MAX_SPEED && n.is_finite() && n > 1.0e-3 {
@@ -706,6 +719,16 @@ pub(super) unsafe fn rule_crowd_boost(ctx: &mut Steer) {
     ctx.nx = nx;
     ctx.crowd_boost = crowd_boost;
     ctx.shot_due = shot_due;
+}
+
+/// v1.38.82: the course (nx, ny) leads to a 180 mm enemy with proximity shells (see THREAT_FIRE_SECONDS).
+fn toward_heavy(heavies: &[heavy::Heavy], (sx, sy): (f32, f32), (nx, ny): (f32, f32)) -> bool {
+    let n = nx.hypot(ny);
+    heavies.iter().any(|h| {
+        let (dx, dy) = (h.x - sx, h.y - sy);
+        let d = dx.hypot(dy);
+        d < h.wanted + THREAT_HEAVY_MARGIN && dx * nx + dy * ny > THREAT_HEAVY_COS * d * n
+    })
 }
 
 pub(super) unsafe fn rule_sprint(ctx: &mut Steer) {
@@ -741,7 +764,8 @@ pub(super) unsafe fn rule_sprint(ctx: &mut Steer) {
     // an edge or the ground, nor with hot or locked engines. The retreat is not touched (leaving ships never sprint).
     let mut sprint_on = false;
     let mut sprint_level = false;
-    let threat_now = (missiles_on_us > 0 && soonest_missile < THREAT_SPRINT_MISSILE_SECONDS) || aimed_at >= THREAT_SPRINT_AIMED;
+    let threat_now = (missiles_on_us > 0 && soonest_missile < THREAT_SPRINT_MISSILE_SECONDS) || (aimed_at >= THREAT_SPRINT_AIMED && ctx.fire_in <= THREAT_FIRE_SECONDS);
+    let to_heavy = toward_heavy(&ctx.heavies, (sx, sy), (nx, ny));
     let mut threat_turn = false;
     if sprint::enabled() && boost::hooked() {
         let now_s = read::<f64>(CLOCK);
@@ -755,14 +779,17 @@ pub(super) unsafe fn rule_sprint(ctx: &mut Steer) {
         // v1.27.8 (log only): why no sprint runs while a locked missile comes (SPRINTNO line)
         let mut why_not: &'static str = "no why";
         if dodges && !leaving {
-            let why = if missiles_on_us > 0 && soonest_missile < break_window {
+            let why = if ctx.glide {
+                // v1.38.55: the slow slide against rockets sets its own speed
+                None
+            } else if missiles_on_us > 0 && soonest_missile < break_window {
                 Some("missile")
             } else if anti.as_ref().is_some_and(|a| !a.soft) {
                 Some("shot")
             } else if strike_on {
-                // v1.17.0: the strike goes at full speed
-                Some("strike")
-            } else if threat_now && (sprint::active(creature, now_s) || speed_s < THREAT_SPRINT_SPEED) {
+                // v1.38.82: at its own speed ("le boost seulement pour esquiver"; v1.17.0: at full speed)
+                None
+            } else if threat_now && !to_heavy && (sprint::active(creature, now_s) || speed_s < THREAT_SPRINT_SPEED) {
                 // v1.16.3: speed before the volley comes
                 Some("threat")
             } else {
@@ -852,6 +879,23 @@ pub(super) unsafe fn rule_sprint(ctx: &mut Steer) {
             if let Some(c) = cut {
                 sprint::block(creature, now_s, c);
                 why_not = c;
+                // v1.38.71 (31/12 17:32 log, t 119.5-121: the sprint cut "room", the governor braked 207 -> 138 u/s with
+                // the missile 1.6 s away, hit): the speed is kept, without gaining any, while the missile passes before
+                // the ship has to stop for the edge
+                let cool = temp_s.is_some_and(|t| t < sprint::STOP_TEMPERATURE) && !boost::engine_locked(creature);
+                if why == Some("missile")
+                    && matches!(c, "room" | "high")
+                    && cool
+                    && soonest_missile < HOLD_SPEED_SECONDS
+                    && n.is_finite()
+                    && n > 1.0e-3
+                    && room_to_stop_after(soonest_missile.max(0.0) + 0.2, (sx, sy), (vel_x, vel_y), (nx / n, ny / n))
+                {
+                    why_not = "speed kept";
+                    if sprint::hold(creature, now_s, speed_s) && DEBUG_LOG.load(Ordering::Relaxed) {
+                        log::info!("hf_elite_pilots: HOLDSPEED {creature:#x} t {now_s:.2} | {c} | missile in {soonest_missile:.2} s | {speed_s:.0} u/s kept");
+                    }
+                }
             } else if let Some(w) = why {
                 let was_sprinting = sprint::active(creature, now_s);
                 sprint::ask(creature, now_s, w, speed_s, temp_s);
@@ -1064,7 +1108,7 @@ pub(super) unsafe fn rule_fast_thrust(ctx: &mut Steer) {
                 log::info!("hf_elite_pilots: {line}");
             }
         }
-        let why = if !dodges || leaving {
+        let why = if !dodges || leaving || ctx.glide {
             None
         } else if last_break {
             Some("missile")

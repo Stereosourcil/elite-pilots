@@ -152,6 +152,20 @@ unsafe fn aim(ship: usize, now: f64, entry: &mut Entry) {
     } else {
         0
     };
+    // v1.38.63: burning enemies are left alone while another one is there (target.rs)
+    let open: Vec<usize> = all.iter().copied().filter(|&e| !target::burning(e)).collect();
+    let light = |e: usize| foes::info(e, now).light_only;
+    // v1.38.94: nor left for 37 mm ships, unless one of those is landed (a bomb needs that) and no burning one is
+    let strong: Vec<usize> = all.iter().copied().filter(|&e| target::burning(e) && !light(e)).collect();
+    let down = |v: &[usize]| v.iter().any(|&e| is_landed(e));
+    let stay = !strong.is_empty() && open.iter().all(|&e| light(e)) && (down(&strong) || !down(&open));
+    let all = if stay {
+        strong
+    } else if open.is_empty() {
+        all
+    } else {
+        open
+    };
     let landed: Vec<usize> = all.iter().copied().filter(|&e| is_landed(e)).collect();
     let on_ground = !landed.is_empty();
     let pool = if on_ground { landed } else { all };

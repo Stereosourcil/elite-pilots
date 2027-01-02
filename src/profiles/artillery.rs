@@ -19,6 +19,7 @@ pub(crate) static ARTILLERY: Profile = Profile {
     may_retreat: || true,
     goes_close: false,
     holds_range: true,
+    brawls: false,
     standoff,
 };
 

@@ -18,6 +18,11 @@
 //! again 2 min later with none left and left the battle with 92 % of its parts), so that rule fires exactly as before.
 //!
 //! v1.12.0: the only trigger left is a burning fuel tank within 30 units of a charged module (see below).
+//!
+//! v1.38.57 (Stereosourcil, 30/12: "avant d'utiliser le fss, il faut que l'allie soit sur de ne pas etre sous le feu"):
+//! in 5 logs of 28-30/12, 29 of the 35 charges were used with rounds coming at the ship; 13 of those ships lost parts
+//! in the next 3 s and 7 spent a second charge within 6 s. Two quiet seconds came a median 3 s later (at most 20).
+//! So a charge now waits for them (`Quiet`).
 
 use std::sync::atomic::{AtomicBool, Ordering};
 use std::sync::Mutex;
@@ -58,9 +63,55 @@ const LAST_CHARGE: f32 = 1.5;
 const MAX_PARTS: usize = 4096;
 const MAX_SHIPS: usize = 64;
 
+/// A shell passing by within this many seconds, or a missile this close, is fire.
+pub(crate) const SHELL_SECONDS: f32 = 1.5;
+pub(crate) const MISSILE_SECONDS: f32 = 4.0;
+/// A charge waits until nothing has come at the ship for this long (s).
+const QUIET_SECONDS: f64 = 1.5;
+/// ... and no gun is about to fire at it, unless the guns on it have kept silent for this long (s).
+const AIMED_SECONDS: f64 = 4.0;
+
+#[derive(Clone, Copy, PartialEq, Debug)]
+pub(crate) enum Threat {
+    None,
+    /// A gun or launcher is about to fire at the ship.
+    Aimed,
+    /// Shells, rockets or a missile are coming at it.
+    Fire,
+}
+
+/// The wait of a burning ship: burning since, last time under fire, last tick seen.
+#[derive(Clone, Copy)]
+struct Quiet {
+    since: f64,
+    fire: f64,
+    seen: f64,
+}
+
+impl Quiet {
+    /// A fire starts with a hit: the wait begins as if under fire.
+    fn new(now: f64) -> Self {
+        Quiet { since: now, fire: now, seen: now }
+    }
+
+    /// Whether the ship is safe now.
+    fn safe(&mut self, now: f64, threat: Threat) -> bool {
+        // another fire, or another battle
+        if !(now >= self.seen && now - self.seen < 1.0) {
+            *self = Quiet::new(now);
+        }
+        self.seen = now;
+        if threat == Threat::Fire {
+            self.fire = now;
+        }
+        let quiet = now - self.fire;
+        quiet >= if threat == Threat::Aimed { AIMED_SECONDS } else { QUIET_SECONDS }
+    }
+}
+
 static ENABLED: AtomicBool = AtomicBool::new(true);
-/// Per ship: clock of the last charge used.
-static STATE: Mutex<Vec<(usize, f64)>> = Mutex::new(Vec::new());
+/// Per ship: clock of the last charge used, and the wait for a quiet moment.
+static STATE: Mutex<Vec<(usize, f64, Quiet)>> = Mutex::new(Vec::new());
 
 /// Creature_UseExtinguisher's first bytes in Steam 1.163 (mov [rsp+10],rbx; mov [rsp+18],rbp).
 const USE_EXTINGUISHER_BYTES: [u8; 10] = [0x48, 0x89, 0x5c, 0x24, 0x10, 0x48, 0x89, 0x6c, 0x24, 0x18];
@@ -75,7 +126,7 @@ pub fn configure(on: bool) {
     };
     ENABLED.store(on, Ordering::Relaxed);
     log::info!(
-        "hf_elite_pilots: allied AI ships use a fire suppression charge only on a burning fuel tank within {REACH} units of a module (never the last charge): {on}"
+        "hf_elite_pilots: allied AI ships use a fire suppression charge only on a burning fuel tank within {REACH} units of a module (never the last charge), once nothing has come at the ship for {QUIET_SECONDS} s: {on}"
     );
 }
 
@@ -121,9 +172,9 @@ unsafe fn burning_tank(ship: usize) -> Option<(f32, f64, f32)> {
     best
 }
 
-/// Called every steering tick of an allied AI ship. `_missile_in` is no longer used (v1.12.0). Returns why a
-/// charge was used this tick, if one was.
-pub unsafe fn maybe_use(ship: usize, now: f64, _missile_in: f32) -> Option<&'static str> {
+/// Called every steering tick of an allied AI ship; `threat`: what threatens it now, asked only while it burns. Returns
+/// why a charge was used this tick, if one was.
+pub(crate) unsafe fn maybe_use(ship: usize, now: f64, threat: impl FnOnce() -> Threat) -> Option<&'static str> {
     if !ENABLED.load(Ordering::Relaxed) || ship < 0x10000 || !now.is_finite() {
         return None;
     }
@@ -138,7 +189,7 @@ pub unsafe fn maybe_use(ship: usize, now: f64, _missile_in: f32) -> Option<&'sta
             if state.len() >= MAX_SHIPS {
                 state.remove(0);
             }
-            state.push((ship, f64::NEG_INFINITY));
+            state.push((ship, f64::NEG_INFINITY, Quiet::new(now)));
             state.len() - 1
         }
     };
@@ -146,16 +197,45 @@ pub unsafe fn maybe_use(ship: usize, now: f64, _missile_in: f32) -> Option<&'sta
     if now < state[i].1 {
         state[i].1 = f64::NEG_INFINITY;
     }
-    if now - state[i].1 < COOLDOWN {
+    let safe = state[i].2.safe(now, threat());
+    if !safe || now - state[i].1 < COOLDOWN {
         return None;
     }
     let (temperature, fuel, d) = burning_tank(ship)?;
     state[i].1 = now;
+    let waited = now - state[i].2.since;
     drop(state);
     let use_extinguisher: UseExtinguisherFn = std::mem::transmute(USE_EXTINGUISHER);
     use_extinguisher(ship);
     log::info!(
-        "hf_elite_pilots: FSS {ship:#x} used a fire suppression charge (tank burning): {charges:.0} left before, tank T {temperature:.0}, fuel {fuel:.0}, module {d:.0} u"
+        "hf_elite_pilots: FSS {ship:#x} used a fire suppression charge (tank burning): t {now:.2}, {waited:.1} s after the fire began, {charges:.0} left before, tank T {temperature:.0}, fuel {fuel:.0}, module {d:.0} u"
     );
     Some("tank burning")
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn waits_for_a_quiet_moment() {
+        let mut q = Quiet::new(10.0);
+        let mut run = |from: f64, to: f64, threat: Threat| {
+            let mut safe = false;
+            for i in 0..=((to - from) * 10.0).round() as i32 {
+                safe = q.safe(from + i as f64 * 0.1, threat);
+            }
+            safe
+        };
+        assert!(!run(10.0, 11.0, Threat::None));
+        assert!(!run(11.1, 13.0, Threat::Fire));
+        assert!(!run(13.1, 14.3, Threat::None));
+        // a gun about to fire at it: longer
+        assert!(!run(14.4, 16.8, Threat::Aimed));
+        assert!(run(16.9, 17.1, Threat::Aimed));
+        assert!(run(17.2, 17.3, Threat::None));
+        // another fire later, or another battle: the wait begins again
+        assert!(!run(30.0, 31.0, Threat::None) && run(31.1, 31.6, Threat::None));
+        assert!(!run(2.0, 3.0, Threat::None));
+    }
 }

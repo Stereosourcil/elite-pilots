@@ -40,6 +40,9 @@ static ENABLED: AtomicBool = AtomicBool::new(true);
 /// v1.38.8 (Stereosourcil, 19/12: "l'allié devrait ignorer les cibles ne possédant que le calibre 37mm"): enemies whose
 /// guns are all of the smallest calibre (foes.rs light_only) are skipped while any other enemy is left.
 static IGNORE_LIGHT: AtomicBool = AtomicBool::new(true);
+/// v1.38.63 (Stereosourcil, 30/12: "Quand un ennemi a un incendie, il ne le prend plus pour cible"): an enemy whose fuel
+/// tank burns (leave.rs `fire`) is skipped while another one is left; a target again once its fire is out.
+static SKIP_BURNING: AtomicBool = AtomicBool::new(true);
 static READY: AtomicBool = AtomicBool::new(false);
 /// Per ship: the last target this module set (to log each change once).
 static LAST: Mutex<Option<HashMap<usize, usize>>> = Mutex::new(None);
@@ -52,9 +55,41 @@ fn plausible(p: usize) -> bool {
     p >= 0x10000 && p < 0x7fff_ffff_0000 && p % 8 == 0
 }
 
-pub fn configure(enabled: bool, ignore_light: bool) {
+pub fn configure(enabled: bool, ignore_light: bool, skip_burning: bool) {
+    SKIP_BURNING.store(skip_burning, Ordering::Relaxed);
     ENABLED.store(enabled, Ordering::Relaxed);
     IGNORE_LIGHT.store(ignore_light, Ordering::Relaxed);
+}
+
+/// v1.38.63: `enemy` has a tank fire and the rule is on.
+pub unsafe fn burning(enemy: usize) -> bool {
+    SKIP_BURNING.load(Ordering::Relaxed) && crate::leave::fire(enemy).0
+}
+
+/// The enemies to choose from, given (ship, light guns only, burning): neither if any, else the burning ones with bigger
+/// guns (v1.38.94, Stereosourcil: "il mieux vaut continuer de tirer sur un ennemi en flamme que de s'attaquer aux navires
+/// ayant seulement le 37mm qui ne represente pas de danger"; 01/01 21:03 log, t 40.88: both allies left the burning
+/// 128-part ship for a 37 mm one), else the light ones, not burning first (the battle has to end).
+fn candidates(all: &[(usize, bool, bool)]) -> Vec<usize> {
+    let pick = |f: &dyn Fn(bool, bool) -> bool| all.iter().filter(|e| f(e.1, e.2)).map(|e| e.0).collect::<Vec<_>>();
+    [pick(&|light, fire| !light && !fire), pick(&|light, _| !light), pick(&|_, fire| !fire)]
+        .into_iter()
+        .find(|v| !v.is_empty())
+        .unwrap_or_else(|| all.iter().map(|e| e.0).collect())
+}
+
+/// v1.38.93 (Stereosourcil's correction, 01/01 20:39 log, battle 4 +14.8 s: "à cet instant il aurait du savoir qu'il pouvait
+/// strike E1": it burned at 356 u, the ally went for another one 1100 u away): the nearest burning enemy within
+/// FIRE_NEAR (u) is a target all the same when the others are FIRE_RATIO times further; less of both to keep it.
+const FIRE_NEAR: f32 = 600.0;
+const FIRE_NEAR_KEEP: f32 = 750.0;
+const FIRE_RATIO: f32 = 2.0;
+const FIRE_RATIO_KEEP: f32 = 1.5;
+
+/// `fire`, `other`: distance of the burning enemy and of the nearest other target; `on` = it is the target already.
+fn burning_close(fire: f32, other: f32, on: bool) -> bool {
+    let (near, ratio) = if on { (FIRE_NEAR_KEEP, FIRE_RATIO_KEEP) } else { (FIRE_NEAR, FIRE_RATIO) };
+    fire <= near && other >= ratio * fire
 }
 
 /// Checks SetLink's first bytes once at start-up (another game version or a patch there: off).
@@ -83,6 +118,24 @@ pub unsafe fn set(ship: usize, enemy: usize) {
     }
 }
 
+/// A prize ship (hf_ally's spare_prizes): never a target.
+pub unsafe fn prize(enemy: usize) -> bool {
+    read::<u8>(enemy + OFF_PRIZE) != 0
+}
+
+/// `ship` targets `enemy` (brawl.rs), unless it already does (itself or one of its parts); true when changed.
+pub unsafe fn aim_at(ship: usize, enemy: usize) -> bool {
+    if !ready() || !plausible(ship) {
+        return false;
+    }
+    let node: usize = read(ship + OFF_TARGET);
+    if node == enemy || (plausible(node) && read::<usize>(node + OFF_NODE_OWNER) == enemy) {
+        return false;
+    }
+    set(ship, enemy);
+    true
+}
+
 /// Sets `ship`'s threat link (missilegun.rs), 0 = none, as aiShipDriver does each tick (0x140073c8a). Never to a body
 /// the game no longer has (v1.38.33: that froze the game).
 pub unsafe fn set_threat(ship: usize, body: usize) {
@@ -106,8 +159,21 @@ pub unsafe fn choose(ship: usize, sx: f32, sy: f32, enemies: &[usize], now: f64,
     let live: Vec<usize> = enemies.iter().copied().filter(|&e| plausible(e) && read::<u8>(e + OFF_PRIZE) == 0).collect();
     let ignore = IGNORE_LIGHT.load(Ordering::Relaxed);
     let light: Vec<usize> = if ignore { live.iter().copied().filter(|&e| crate::foes::info(e, now).light_only).collect() } else { Vec::new() };
-    // only light ships left: they are targets again (the battle has to end)
-    let skip = |e: usize| light.len() < live.len() && light.contains(&e);
+    let fires: Vec<usize> = live.iter().copied().filter(|&e| burning(e)).collect();
+    // only light or burning ships left: they are targets again (the battle has to end)
+    let mut open = candidates(&live.iter().map(|&e| (e, light.contains(&e), fires.contains(&e))).collect::<Vec<_>>());
+    if !big {
+        let near = |v: &[usize]| v.iter().map(|&e| (dist(e), e)).min_by(|a, b| a.0.total_cmp(&b.0));
+        let closed: Vec<usize> = fires.iter().copied().filter(|e| !open.contains(e) && !light.contains(e)).collect();
+        if let Some((d, e)) = near(&closed) {
+            let node: usize = read(ship + OFF_TARGET);
+            let on = node == e || (plausible(node) && read::<usize>(node + OFF_NODE_OWNER) == e);
+            if burning_close(d, near(&open).map_or(f32::INFINITY, |o| o.0), on) {
+                open.push(e);
+            }
+        }
+    }
+    let skip = |e: usize| !open.contains(&e);
     let mut best = live
         .iter()
         .copied()
@@ -139,6 +205,12 @@ pub unsafe fn choose(ship: usize, sx: f32, sy: f32, enemies: &[usize], now: f64,
             .max_by(|a, b| (a.2, -a.0).partial_cmp(&(b.2, -b.0)).unwrap_or(std::cmp::Ordering::Equal))
             .map(|p| (p.0, p.1))?;
     }
+    // v1.38.56: an enemy full of AK-100 before any other, the same one for every such ship (most guns, then most parts)
+    let firsts: Vec<(u32, usize)> =
+        if big { open.iter().filter_map(|&e| crate::biggun::ak100(e, now).map(|n| (n, e))).collect() } else { Vec::new() };
+    if let Some(&(_, e)) = firsts.iter().max_by_key(|&&(n, e)| (n, crate::biggun::parts(e), e)) {
+        best = (dist(e), e);
+    }
     let node: usize = read(ship + OFF_TARGET);
     // the target may be a part of a ship: its owner is the ship
     let current = if enemies.contains(&node) {
@@ -153,7 +225,10 @@ pub unsafe fn choose(ship: usize, sx: f32, sy: f32, enemies: &[usize], now: f64,
     }
     let current_d =
         if enemies.contains(&current) && read::<u8>(current + OFF_PRIZE) == 0 && !skip(current) { dist(current) } else { f32::INFINITY };
-    let keep = if by_size {
+    let keep = if !firsts.is_empty() {
+        // the one it is on is finished first
+        firsts.iter().any(|f| f.1 == current)
+    } else if by_size {
         current_d.is_finite() && size(best.1) < size(current) * BIGGER_RATIO
     } else {
         current_d <= best.0 + TARGET_MARGIN
@@ -171,8 +246,10 @@ pub unsafe fn choose(ship: usize, sx: f32, sy: f32, enemies: &[usize], now: f64,
     let changed = m.insert(ship, best.1) != Some(best.1) || current != 0;
     changed.then(|| {
         format!(
-            "TARGET {ship:#x} t {now:.2}: {} enemy {:#x} ({:.0} parts) at {:.0} u (was {current:#x}{}){}",
-            if by_size {
+            "TARGET {ship:#x} t {now:.2}: {} enemy {:#x} ({:.0} parts) at {:.0} u (was {current:#x}{}){}{}",
+            if !firsts.is_empty() {
+                "180 mm guns, AK-100"
+            } else if by_size {
                 "180 mm guns, biggest"
             } else if big {
                 "180 mm guns, near"
@@ -187,7 +264,35 @@ pub unsafe fn choose(ship: usize, sx: f32, sy: f32, enemies: &[usize], now: f64,
                 String::new()
             } else {
                 format!(", {} light-only enemies skipped {light:x?}", light.len())
-            }
+            },
+            if fires.iter().any(|&e| skip(e)) { format!(", burning enemies skipped {fires:x?}") } else { String::new() }
         )
     })
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn a_burning_enemy_close_by_is_a_target() {
+        // 01/01 20:39 log, t 390.9: 356 u, the next one at 1175
+        assert!(burning_close(356.0, 1175.0, false));
+        assert!(!burning_close(356.0, 600.0, false) && burning_close(356.0, 600.0, true));
+        assert!(!burning_close(650.0, 2000.0, false) && burning_close(650.0, 2000.0, true) && !burning_close(800.0, 2000.0, true));
+    }
+
+    #[test]
+    fn burning_enemies_are_left_alone() {
+        // (ship, light, burning)
+        assert_eq!(candidates(&[(1, false, true), (2, false, false)]), [2]);
+        // rather the burning one than the 37 mm one
+        assert_eq!(candidates(&[(1, false, true), (2, true, false)]), [1]);
+        assert_eq!(candidates(&[(1, true, true), (2, true, false)]), [2]);
+        assert_eq!(candidates(&[(1, false, false), (2, true, false)]), [1]);
+        // nothing else left: targets again
+        assert_eq!(candidates(&[(1, false, true), (2, true, true)]), [1]);
+        assert_eq!(candidates(&[(2, true, true)]), [2]);
+        assert!(candidates(&[]).is_empty());
+    }
 }
